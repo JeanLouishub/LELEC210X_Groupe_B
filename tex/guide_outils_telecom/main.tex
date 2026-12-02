@@ -1,0 +1,2163 @@
+\documentclass[a4paper,11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage[inner=2cm,outer=2cm,top=2.3cm,bottom=2.3cm]{geometry}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,shapes.geometric,decorations.pathreplacing}
+\usepackage[most]{tcolorbox}
+\usepackage{listings}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+\usepackage{titleps}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+\sloppy
+
+% ---------------------------------------------------------------- colors
+\definecolor{cblue}{HTML}{185FA5}
+\definecolor{cteal}{HTML}{0F6E56}
+\definecolor{cpurple}{HTML}{534AB7}
+\definecolor{camber}{HTML}{854F0B}
+\definecolor{ccoral}{HTML}{993C1D}
+\definecolor{cgray}{HTML}{5F5E5A}
+\definecolor{cred}{HTML}{A32D2D}
+
+% ---------------------------------------------------------------- tikz styles
+\tikzset{
+  blk/.style={draw=#1, fill=#1!10, rounded corners=3pt, minimum height=1.0cm,
+              minimum width=2.6cm, align=center, font=\small, line width=0.6pt},
+  blk/.default=cgray,
+  cont/.style={draw=#1, dashed, rounded corners=6pt, line width=0.6pt},
+  cont/.default=cgray,
+  arr/.style={-{Stealth[length=2.4mm]}, line width=0.8pt, draw=#1},
+  arr/.default=black!70,
+  lbl/.style={font=\footnotesize, text=black!70, align=center},
+  ttl/.style={font=\small\bfseries, text=#1},
+  ttl/.default=black,
+}
+
+% ---------------------------------------------------------------- boxes
+\newtcolorbox{retenir}[1][À retenir]{enhanced, breakable, colback=cblue!5,
+  colframe=cblue!80!black, fonttitle=\bfseries, title=#1, boxrule=0.6pt, arc=2pt}
+\newtcolorbox{piege}[1][Piège]{enhanced, breakable, colback=cred!5,
+  colframe=cred!85!black, fonttitle=\bfseries, title=#1, boxrule=0.6pt, arc=2pt}
+\newtcolorbox{astuce}[1][Astuce]{enhanced, breakable, colback=cteal!5,
+  colframe=cteal!85!black, fonttitle=\bfseries, title=#1, boxrule=0.6pt, arc=2pt}
+
+% ---------------------------------------------------------------- code
+\lstdefinestyle{base}{
+  basicstyle=\footnotesize\ttfamily, breaklines=true, columns=fullflexible,
+  keepspaces=true, showstringspaces=false, frame=single, rulecolor=\color{black!25},
+  backgroundcolor=\color{black!3}, xleftmargin=4pt, xrightmargin=4pt,
+  commentstyle=\color{cteal}\itshape, keywordstyle=\color{cpurple}\bfseries,
+  stringstyle=\color{camber}}
+\lstdefinestyle{py}{style=base, language=Python}
+\lstdefinestyle{sh}{style=base, language=bash}
+\lstdefinestyle{plain}{style=base}
+\lstset{style=base}
+
+\newcommand{\f}[1]{\texttt{#1}}
+
+% ---------------------------------------------------------------- header
+\newpagestyle{main}{
+  \sethead{LELEC2102 -- Groupe B}{}{Guide des outils du labo télécom}
+  \setfoot{}{\thepage}{}
+  \headrule}
+\pagestyle{main}
+
+\title{\textbf{Guide des outils du labo télécom}\\[4pt]
+\large De GNU Radio à CMake : comment tout s'emboîte}
+\author{LELEC2102 -- Groupe B}
+\date{Novembre 2026}
+
+\begin{document}
+\maketitle
+\thispagestyle{main}
+
+\begin{abstract}
+Ce document rassemble, en un seul endroit, tout ce qu'il faut comprendre pour
+travailler sereinement sur la partie télécom du projet : ce qu'est GNU Radio et
+un flowgraph, ce que sont des signaux I/Q, comment un bloc Python est écrit,
+pourquoi chaque bloc a un fichier \f{.block.yml}, comment est organisé le
+dossier \f{telecom/}, ce que sont les environnements Python (système, conda,
+\f{.venv}), à quoi sert CMake et pourquoi il faut << recompiler >> après chaque
+modification, comment est faite la plateforme SDR, et enfin comment est
+construite la chaîne de réception du projet. Il détaille aussi les tags, chaque
+bloc du module \f{gr-LELEC210X}, et le fonctionnement de git et du
+\f{.gitignore}. Chaque partie se termine par les pièges rencontrés en pratique.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% =====================================================================
+\section{Vue d'ensemble}
+% =====================================================================
+
+Avant d'entrer dans les détails, voici le chemin complet que suit ton code,
+depuis le fichier que tu modifies jusqu'à son exécution dans GNU Radio. La
+plupart des confusions viennent du fait qu'il y a \emph{plusieurs copies} du
+même code à des endroits différents : ce schéma les montre toutes.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[blk=cpurple, minimum width=4.6cm] (src) at (0,0) {\textbf{Ton dépôt} \f{telecom/}\\
+    \footnotesize \f{python/*.py}, \f{grc/*.block.yml}};
+  \node[blk=cgray, minimum width=4.6cm] (cm) at (8,0) {\textbf{CMake}\\
+    \footnotesize depuis \f{build-conda/}};
+  \node[blk=cteal, minimum width=4.6cm] (env) at (8,-2.4) {\textbf{Environnement conda}\\
+    \footnotesize copie installée du module};
+  \node[blk=cblue, minimum width=4.6cm] (grc) at (0,-2.4) {\textbf{GNU Radio Companion}\\
+    \footnotesize ouvre \f{apps/*.grc}};
+  \node[blk=cblue, minimum width=4.6cm] (py) at (0,-4.8) {\textbf{Flowgraph Python}\\
+    \footnotesize \f{apps/Project\_LELEC210X.py}};
+  \node[blk=camber, minimum width=4.6cm] (data) at (8,-4.8) {\textbf{Échantillons}\\
+    \footnotesize simulation ou SDR};
+
+  \draw[arr] (src) -- node[lbl, below]{1. modifier,\\ installer} (cm);
+  \draw[arr] (cm) -- node[lbl, right]{2. copie} (env);
+  \draw[arr] ($(env.west)+(0,0.2)$) -- node[lbl, above]{3. palette de blocs} ($(grc.east)+(0,0.2)$);
+  \draw[arr] (grc) -- node[lbl, left]{4. génère} (py);
+  \draw[arr] ($(env.west)+(0,-0.25)$) -- node[lbl, sloped, below, pos=0.45]{5. \f{import LELEC210X}} (py.north east);
+  \draw[arr] (data) -- node[lbl, below]{flux d'échantillons} (py);
+\end{tikzpicture}
+\caption{Le cycle de vie du code d'un bloc. GNU Radio ne lit jamais ton dossier
+\f{telecom/python/} : il lit la copie installée par CMake.}
+\end{figure}
+
+\begin{retenir}
+\begin{itemize}[leftmargin=*,nosep]
+  \item Tu écris le code dans \f{telecom/python/} et \f{telecom/grc/}.
+  \item \f{cmake -{}-build . -{}-target install} le \emph{copie} dans l'environnement Python utilisé par GNU Radio.
+  \item GNU Radio Companion (GRC) dessine le flowgraph à partir du \f{.grc}, génère un script Python, et l'exécute.
+  \item Ce script fait \f{import LELEC210X} et trouve la copie installée, jamais l'original.
+\end{itemize}
+Conséquence directe : \textbf{une modification non réinstallée n'existe pas pour GNU Radio}.
+\end{retenir}
+
+% =====================================================================
+\section{GNU Radio et les flowgraphs}
+% =====================================================================
+
+\subsection{Le principe}
+
+GNU Radio est une boîte à outils de traitement du signal pour la radio
+logicielle (SDR). Une application GNU Radio est un \textbf{flowgraph} : un
+graphe dont les n\oe uds sont des \textbf{blocs} (source, filtre, démodulateur,
+affichage, \dots) et dont les flèches transportent des \textbf{flux
+d'échantillons}.
+
+Deux idées sont essentielles :
+\begin{itemize}
+  \item \textbf{Chaque flèche est un buffer} (une file d'attente en mémoire). Un
+  bloc écrit les échantillons qu'il produit dans le buffer de sa sortie ; le
+  bloc suivant les lit quand il y en a assez.
+  \item \textbf{Personne n'appelle les blocs << à la main >>}. Le
+  \emph{scheduler} de GNU Radio les fait tourner en continu, chacun dans son
+  thread, dès que des données sont disponibles. Un bloc ne connaît que ses
+  entrées et ses sorties, jamais le reste de la chaîne.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=1.6cm]
+  \node[blk=camber] (s) {\textbf{Source}\\ \footnotesize Signal Source};
+  \node[blk=cgray, right=of s] (t) {\textbf{Throttle}\\ \footnotesize samp\_rate};
+  \node[blk=cpurple, right=of t] (f) {\textbf{Filtre}\\ \footnotesize Low Pass};
+  \node[blk=cteal, right=of f] (k) {\textbf{Sink}\\ \footnotesize QT GUI Sink};
+  \foreach \a/\b in {s/t,t/f,f/k}{
+    \draw[arr] (\a) -- (\b);
+    \path (\a.east) -- (\b.west) coordinate[pos=0.5] (m);
+    \foreach \i in {-2,...,1}{
+      \draw[fill=camber!30, draw=camber!70] ($(m)+(\i*0.22,0.35)$) rectangle ++(0.2,0.25);}
+  }
+  \node[lbl, above=0.55cm of t.north east, xshift=0.6cm] {buffers};
+\end{tikzpicture}
+\caption{Le flowgraph du premier exercice. Les petits carrés représentent les
+échantillons en attente dans les buffers.}
+\end{figure}
+
+\subsection{Les quatre familles de blocs}
+
+\begin{description}[leftmargin=0pt, style=nextline]
+\item[Source] N'a que des sorties. Produit des échantillons : \f{Signal Source}
+(un cosinus calculé), \f{SDR210X TCP Source} (les échantillons de la vraie
+radio), ou le \f{Packet Generator} du projet (des paquets simulés).
+
+\item[Throttle] Limite le débit à \f{samp\_rate} échantillons par seconde, en se
+basant sur l'horloge du PC. Sans matériel, rien n'impose de rythme : une source
+calculée produirait des millions d'échantillons par seconde et occuperait
+100\,\% d'un c\oe ur. \textbf{Il ne faut pas de Throttle quand un bloc matériel
+impose déjà le rythme} (la source SDR) : deux horloges qui se disputent créent
+des pertes.
+
+\item[Filtres et traitements] Une entrée, une sortie. Le filtre passe-bas, le
+démodulateur, ton bloc \f{tutorial}, etc. Un filtre FIR calcule
+$y[n] = \sum_k h[k]\, x[n-k]$ et a besoin du \f{samp\_rate} pour traduire une
+fréquence de coupure en Hz en fréquence normalisée.
+
+\item[Sink] N'a que des entrées. Consomme le flux : affichage
+(\f{QT GUI Sink}), fichier, ou le bloc \f{packet\_stats} du projet qui calcule
+BER et PER.
+\end{description}
+
+\subsection{Types et fréquence d'échantillonnage}
+
+Chaque port a un type, indiqué par sa couleur dans GRC : \f{complex} (I/Q, bleu),
+\f{float} (orange), \f{byte}, etc. \textbf{On ne peut relier que des ports de même
+type}. Le flowgraph lui-même n'a aucune notion de temps : le \f{samp\_rate}
+n'a de sens qu'à travers les blocs qui l'utilisent (sources, Throttle, filtres,
+affichages).
+
+\begin{astuce}[Fréquence de Nyquist]
+Le spectre d'un signal échantillonné ne va que jusqu'à $f_s/2$. Un cosinus réel
+de fréquence $f > f_s/2$ se replie (\emph{aliasing}) et réapparaît à $f_s - f$.
+Pour un signal complexe, l'axe va de $-f_s/2$ à $+f_s/2$.
+\end{astuce}
+
+% =====================================================================
+\section{Les signaux I/Q}
+% =====================================================================
+
+\subsection{Deux composantes, un nombre complexe}
+
+Un échantillon I/Q est un nombre complexe $x = I + jQ = A\,e^{j\varphi}$ :
+\begin{itemize}
+  \item \textbf{I} (\emph{in-phase}) est la projection sur l'axe horizontal (la part << cosinus >>) ;
+  \item \textbf{Q} (\emph{quadrature}) est la projection sur l'axe vertical (la part << sinus >>, décalée de $90^\circ$) ;
+  \item l'amplitude vaut $A = \sqrt{I^2+Q^2}$ et la phase $\varphi = \operatorname{atan2}(Q, I)$.
+\end{itemize}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=1.25]
+  \draw[black!40] (-1.6,0) -- (1.6,0) node[right, black]{I};
+  \draw[black!40] (0,-1.6) -- (0,1.6) node[above, black]{Q};
+  \draw[black!40, dashed] (0,0) circle (1.2);
+  \coordinate (p) at (40:1.2);
+  \draw[camber, line width=2pt] (0,0) -- (p |- 0,0);
+  \draw[cpurple, line width=2pt] (0,0) -- (0,0 |- p);
+  \draw[black!40, dashed] (p) -- (p |- 0,0);
+  \draw[black!40, dashed] (p) -- (0,0 |- p);
+  \draw[-{Stealth}, line width=1pt] (0,0) -- (p) node[above right]{$x = A e^{j\varphi}$};
+  \draw[->, black!60] (0.45,0) arc (0:40:0.45) node[midway, right, font=\footnotesize]{$\varphi$};
+  \node[camber, font=\footnotesize, below] at (0.46,0) {I};
+  \node[cpurple, font=\footnotesize, left] at (0,0.77) {Q};
+  \draw[-{Stealth}, cteal, line width=0.8pt] (60:1.45) arc (60:100:1.45);
+  \node[cteal, font=\footnotesize, align=center] at (-2.9,1.2) {$f > 0$ :\\ sens anti-horaire};
+  \draw[-{Stealth}, ccoral, line width=0.8pt] (-60:1.45) arc (-60:-100:1.45);
+  \node[ccoral, font=\footnotesize, align=center] at (-2.9,-1.2) {$f < 0$ :\\ sens horaire};
+\end{tikzpicture}
+\caption{Un échantillon complexe et son vecteur tournant. Une fréquence est une
+vitesse de rotation ; son signe donne le sens.}
+\end{figure}
+
+\subsection{Pourquoi a-t-on besoin de Q : les fréquences << négatives >>}
+
+L'antenne ne reçoit que des fréquences physiques positives, autour de la
+porteuse $f_c$ (par exemple 868\,MHz). La puce radio multiplie le signal par
+$\cos(2\pi f_c t)$ (ce qui donne I) et par $-\sin(2\pi f_c t)$ (ce qui donne Q),
+filtre, puis échantillonne. Tout le spectre est décalé de $-f_c$ : c'est la
+\textbf{bande de base}. La porteuse devient 0\,Hz, et une fréquence
+<< négative >> signifie simplement \emph{en dessous de la porteuse}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[yscale=0.9]
+  \node[ttl, anchor=west] at (0,3.1) {À l'antenne (fréquences physiques)};
+  \draw[arr] (0,2) -- (14,2) node[right, font=\footnotesize]{$f$};
+  \fill[camber] (8.85,2) rectangle (9.15,2.8);
+  \fill[cpurple] (10.85,2) rectangle (11.15,2.8);
+  \draw[dashed, black!50] (10,1.9) -- (10,2.9);
+  \node[font=\footnotesize] at (8.6,3.1) {A : $f_c - 10$\,kHz};
+  \node[font=\footnotesize] at (11.6,3.1) {B : $f_c + 10$\,kHz};
+  \node[font=\footnotesize, below] at (10,1.9) {$f_c$};
+  \node[ttl, anchor=west] at (0,0.9) {En bande de base (après la puce radio)};
+  \draw[arr] (0,-0.3) -- (14,-0.3) node[right, font=\footnotesize]{$f$};
+  \fill[camber] (6.85,-0.3) rectangle (7.15,0.5);
+  \fill[cpurple] (8.85,-0.3) rectangle (9.15,0.5);
+  \draw[black!60] (8,-0.45) -- (8,0.5);
+  \node[font=\footnotesize, below] at (7,-0.4) {$-10$\,kHz};
+  \node[font=\footnotesize, below] at (8,-0.4) {0};
+  \node[font=\footnotesize, below] at (9,-0.4) {$+10$\,kHz};
+  \draw[arr=camber, dashed] (9,1.95) -- (7.1,0.6);
+  \draw[arr=cpurple, dashed] (11,1.95) -- (9.1,0.6);
+\end{tikzpicture}
+\caption{Deux émetteurs de part et d'autre de la porteuse. Avec I seul,
+$\cos(-x) = \cos(x)$ : A et B tomberaient tous deux à 10\,kHz et seraient
+indiscernables. Q donne le sens de rotation et les sépare.}
+\end{figure}
+
+\begin{retenir}
+\begin{itemize}[leftmargin=*,nosep]
+  \item Signal réel (\f{float}) : spectre symétrique, on n'affiche que $0 \to f_s/2$.
+  \item Signal complexe (\f{complex}, I/Q) : spectre de $-f_s/2$ à $+f_s/2$, $+f$ et $-f$ sont différents.
+  \item L'amplitude $A$ sert aux modulations d'amplitude, la phase $\varphi$ aux modulations de phase, et la \emph{vitesse de variation} de $\varphi$ aux modulations de fréquence (FSK, comme dans le projet).
+\end{itemize}
+\end{retenir}
+
+% =====================================================================
+\section{Écrire un bloc en Python}
+% =====================================================================
+
+\subsection{Le choix de la classe de base}
+
+La question qui décide de tout : \emph{combien d'échantillons de sortie le bloc
+produit-il pour chaque échantillon d'entrée ?}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.42cm, y=0.42cm]
+  \newcommand{\cells}[4]{% x, y, n, color
+    \foreach \i in {1,...,#3}{\draw[fill=#4!25, draw=#4] ({#1+(\i-1)*1.15},#2) rectangle ++(0.9,0.9);}}
+  % sync
+  \node[anchor=east, font=\small\bfseries] at (-0.5,8.45) {\f{sync\_block}};
+  \cells{0}{8}{6}{cblue} \draw[arr] (7.5,8.45) -- (9.5,8.45); \cells{10.5}{8}{6}{cteal}
+  \node[lbl, anchor=west] at (18.5,8.45) {1 $\to$ 1, toujours};
+  % decim
+  \node[anchor=east, font=\small\bfseries] at (-0.5,5.45) {\f{decim\_block}};
+  \cells{0}{5}{6}{cblue} \draw[arr] (7.5,5.45) -- (9.5,5.45); \cells{10.5}{5}{2}{cteal}
+  \node[lbl, anchor=west] at (18.5,5.45) {$N \to 1$ (ici $N = 3$)};
+  % interp
+  \node[anchor=east, font=\small\bfseries] at (-0.5,2.45) {\f{interp\_block}};
+  \cells{0}{2}{2}{cblue} \draw[arr] (7.5,2.45) -- (9.5,2.45); \cells{10.5}{2}{6}{cteal}
+  \node[lbl, anchor=west] at (18.5,2.45) {$1 \to N$};
+  % basic
+  \node[anchor=east, font=\small\bfseries] at (-0.5,-0.55) {\f{basic\_block}};
+  \cells{0}{-1}{6}{cblue} \draw[arr] (7.5,-0.55) -- (9.5,-0.55); \cells{10.5}{-1}{1}{cteal}
+  \node[lbl, anchor=west] at (18.5,-0.55) {quelconque, variable};
+\end{tikzpicture}
+\caption{Les classes de base selon le rapport entrée/sortie.}
+\end{figure}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l l X}
+\toprule
+\textbf{Classe} & \textbf{Rapport} & \textbf{Ce que tu dois écrire} \\
+\midrule
+\f{sync\_block}   & $1 \to 1$ & \f{work()} seulement \\
+\f{decim\_block}  & $N \to 1$ fixe & \f{work()} \\
+\f{interp\_block} & $1 \to N$ fixe & \f{work()} \\
+\f{basic\_block}  & variable & \f{forecast()}, \f{general\_work()}, appel à \f{consume()} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{\texttt{sync\_block} : le cas simple}
+
+Le scheduler appelle \f{work()} avec des \emph{tableaux} numpy de longueur
+variable (pas échantillon par échantillon). Tu traites tout le tableau et tu
+renvoies le nombre d'échantillons produits ; le scheduler en déduit seul
+combien d'entrées ont été consommées.
+
+\begin{lstlisting}[style=py]
+def work(self, input_items, output_items):
+    x = input_items[0]
+    n = len(output_items[0])
+    output_items[0][:n] = x[:n] * self.amplitude + self.offset
+    return n          # produced n outputs, hence consumed n inputs
+\end{lstlisting}
+
+Le << $1 \to 1$ >> porte sur le \emph{nombre} d'éléments, pas sur leur
+dépendance : une sortie peut dépendre de plusieurs entrées (filtre FIR), et avec
+des ports vectoriels (\f{in\_sig=[(np.complex64, N)]}) un << élément >> est un
+vecteur entier de $N$ échantillons.
+
+\subsection{\texttt{basic\_block} : quand le rapport varie}
+
+Exemple du projet : le bloc \f{synchronization} jette des échantillons tant
+qu'aucun paquet n'est détecté, puis ne transmet que la longueur d'un paquet.
+Impossible avec un \f{sync\_block}. Il faut alors :
+\begin{description}[leftmargin=1.2em, nosep]
+  \item[\f{forecast()}] << pour produire \f{noutput\_items}, j'ai besoin de tant d'entrées >> ;
+  \item[\f{general\_work()}] le traitement ;
+  \item[\f{self.consume(0, n)}] dire explicitement combien d'entrées ont été utilisées ;
+  \item[\f{return m}] le nombre de sorties produites.
+\end{description}
+
+\begin{piege}
+Oublier \f{consume()} dans un \f{basic\_block} : le scheduler croit que rien n'a
+été consommé et rappelle le bloc avec les mêmes données, à l'infini. Le bloc
+\f{tutorial} du TP hérite de \f{basic\_block} uniquement pour te montrer
+\f{forecast} et \f{general\_work} ; il pourrait être un \f{sync\_block}.
+\end{piege}
+
+\subsection{Qui appelle quoi : le rôle du scheduler}
+
+\f{forecast()} n'appelle jamais \f{general\_work()}. C'est le scheduler qui
+appelle les deux, dans cet ordre, à chaque tour :
+
+\begin{enumerate}
+  \item Il regarde la \textbf{place libre en sortie}. S'il n'y en a pas (le bloc
+  suivant n'a pas encore lu ses données), il n'appelle rien et attend.
+  \item Il appelle \f{forecast(noutput\_items, ninputs)} avec
+  \f{noutput\_items} égal à cette place libre.
+  \item Il compare, pour chaque port d'entrée, le nombre d'éléments disponibles
+  à la réponse de \f{forecast}.
+  \begin{itemize}[nosep]
+    \item Si \textbf{disponibles $\ge$ demandés} sur tous les ports : il appelle \f{general\_work()}.
+    \item Sinon : il réessaie avec un \f{noutput\_items} plus petit. Si même une
+    seule sortie demande trop d'entrées, il n'appelle pas \f{general\_work()} et
+    attend que le bloc précédent écrive de nouvelles données.
+  \end{itemize}
+  \item Après \f{general\_work()}, il applique tes \f{consume()} et ta valeur de
+  retour, met à jour les buffers, et recommence.
+\end{enumerate}
+
+Le critère n'est donc pas << \f{forecast(...)} $> 0$ >> mais
+<< \emph{disponible} $\ge$ \f{forecast(...)} >>. Un \f{forecast} qui renvoie 0
+signifie << je n'ai besoin de rien >> : \f{general\_work()} peut alors être
+appelé avec des tableaux d'entrée \emph{vides}, et ton code doit le supporter.
+
+\subsection{Les signatures en détail}
+
+\paragraph{\texttt{forecast}}
+\begin{lstlisting}[style=py]
+def forecast(self, noutput_items, ninputs):
+    return [4 * noutput_items] * ninputs     # one required count per input port
+\end{lstlisting}
+\begin{center}
+\begin{tabularx}{\linewidth}{l l X}
+\toprule
+\textbf{Élément} & \textbf{Type} & \textbf{Signification} \\
+\midrule
+\f{noutput\_items} & \f{int} & nombre de sorties que le scheduler \emph{aimerait} obtenir \\
+\f{ninputs} & \f{int} & nombre de ports d'entrée du bloc \\
+retour & \f{list[int]} & pour chaque port, le nombre \emph{minimal} d'entrées à réunir avant d'appeler \f{general\_work} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+C'est une \textbf{estimation}, pas un contrat : \f{general\_work} peut produire
+moins que \f{noutput\_items} et recevoir plus d'entrées que demandé. Demander
+trop (plus que ce qui arrivera un jour) fige le flowgraph ; demander trop peu
+oblige \f{general\_work} à gérer le manque de données.
+
+\paragraph{\texttt{general\_work}}
+\begin{lstlisting}[style=py]
+def general_work(self, input_items, output_items):
+    ...
+    self.consume_each(n_used)
+    return n_produced
+\end{lstlisting}
+\begin{center}
+\begin{tabularx}{\linewidth}{l X}
+\toprule
+\textbf{Élément} & \textbf{Signification} \\
+\midrule
+\f{input\_items} & liste de tableaux numpy, un par port d'entrée. \f{input\_items[0]} contient \emph{tous} les éléments disponibles (souvent plus que demandé). À ne pas modifier. \\
+\f{output\_items} & liste de tableaux numpy, un par port de sortie, \textbf{où tu écris}. \f{len(output\_items[0])} est la place disponible. \\
+retour & nombre d'éléments écrits \emph{au début} de chaque tableau de sortie \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\begin{itemize}
+  \item Écrire \textbf{en place} : \f{output\_items[0][:n] = ...}. Écrire
+  \f{output\_items[0] = ...} remplace seulement la variable locale, et le
+  scheduler ne voit rien.
+  \item La longueur des tableaux change d'un appel à l'autre : ne jamais supposer une taille fixe.
+  \item Avec un port vectoriel \f{(np.complex64, N)}, les tableaux sont en 2D, de forme \f{(k, N)}.
+  \item Valeurs spéciales : \f{return 0} (rien produit pour l'instant) et
+  \f{return gr.WORK\_DONE}, soit $-1$ (terminé : le flowgraph s'arrête une fois
+  les buffers vidés).
+\end{itemize}
+
+\paragraph{\texttt{consume} et \texttt{consume\_each}}
+\begin{lstlisting}[style=py]
+self.consume(which_input, how_many)   # a single port
+self.consume_each(how_many)           # same amount on every input port
+\end{lstlisting}
+\begin{itemize}
+  \item Consommer, c'est \textbf{libérer} : les \f{how\_many} premiers éléments
+  sont retirés du buffer d'entrée.
+  \item Tout ce qui n'est pas consommé \textbf{revient au début} du tableau au
+  prochain appel. C'est ainsi qu'on garde un historique.
+  \item On ne peut pas consommer plus que \f{len(input\_items[i])}.
+  \item Dans un \f{sync\_block}, on n'appelle jamais \f{consume} : le scheduler
+  consomme autant que la valeur renvoyée par \f{work}.
+\end{itemize}
+
+\begin{retenir}
+\f{return m} dit << les \f{m} premières cases de sortie sont valides >>, et
+\f{consume(i, n)} dit << les \f{n} premiers éléments d'entrée peuvent être
+jetés >>. \textbf{$m$ et $n$ sont indépendants} : c'est exactement ce qui permet
+un rapport entrée/sortie variable.
+\end{retenir}
+
+\subsection{Un scénario pas à pas}
+
+Prenons un bloc qui moyenne chaque groupe de 4 échantillons (4 entrées donnent
+1 sortie), écrit en \f{basic\_block} pour voir les quatre fonctions travailler :
+
+\begin{lstlisting}[style=py]
+class average4(gr.basic_block):
+    def __init__(self):
+        gr.basic_block.__init__(self, name="average4",
+                                in_sig=[np.complex64], out_sig=[np.complex64])
+
+    def forecast(self, noutput_items, ninputs):
+        return [4 * noutput_items] * ninputs
+
+    def general_work(self, input_items, output_items):
+        x = input_items[0]
+        n = min(len(x) // 4, len(output_items[0]))   # complete outputs we can make
+        output_items[0][:n] = x[:4 * n].reshape(n, 4).mean(axis=1)
+        self.consume_each(4 * n)                      # the leftover comes back next call
+        return n
+\end{lstlisting}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.95cm, y=0.95cm]
+  \tikzset{cell/.style={draw=#1, fill=#1!15, minimum size=0.75cm, font=\footnotesize, inner sep=0pt}}
+  \node[anchor=east, font=\small] at (-0.3,1) {Entrée};
+  \foreach \v [count=\i from 0] in {1,...,10}{
+    \ifnum\i<8 \node[cell=camber] at (\i*0.85,1) {\v}; \else \node[cell=cgray] at (\i*0.85,1) {\v}; \fi}
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (-0.35,0.5) -- (2.9,0.5) node[midway, below=4pt, font=\footnotesize] {moyenne : 2,5};
+  \draw[decorate, decoration={brace, amplitude=4pt, mirror}] (3.05,0.5) -- (6.3,0.5) node[midway, below=4pt, font=\footnotesize] {moyenne : 6,5};
+  \node[lbl, anchor=west] at (8.3,1) {restent pour\\ l'appel suivant};
+  \node[anchor=east, font=\small] at (-0.3,-1.2) {Sortie};
+  \node[cell=cpurple, minimum width=1.1cm] at (0.2,-1.2) {2,5};
+  \node[cell=cpurple, minimum width=1.1cm] at (1.4,-1.2) {6,5};
+  \node[lbl, anchor=west] at (2.3,-1.2) {\f{consume\_each(8)}, \f{return 2}};
+\end{tikzpicture}
+\caption{Premier appel : 10 échantillons disponibles, 2 places en sortie.}
+\end{figure}
+
+\begin{center}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{c l c >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Étape} & \textbf{Entrée disponible} & \textbf{Place en sortie} & \textbf{Ce qui se passe} \\
+\midrule
+1 & 1 \dots 10 & 2 & \f{forecast(2, 1)} $\to$ \f{[8]} ; $10 \ge 8$, donc \f{general\_work} est appelé \\
+2 & 1 \dots 10 & 2 & $n = \min(10 // 4, 2) = 2$ ; écrit $2{,}5$ et $6{,}5$ ; \f{consume\_each(8)} ; \f{return 2} \\
+3 & 9, 10 & 4 & \f{forecast(4)} $\to$ \f{[16]}, \f{forecast(1)} $\to$ \f{[4]} : pas assez, le bloc attend \\
+4 & 9 \dots 13 & 4 & trois nouveaux échantillons ; \f{forecast(1)} $\to$ \f{[4]} ; $5 \ge 4$ \\
+5 & 9 \dots 13 & 4 & $n = 1$ ; écrit $10{,}5$ ; \f{consume\_each(4)} ; \f{return 1} ; le 13 reste \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{piege}[Oublier consume]
+Sans \f{consume\_each(4)} à l'étape 5, le scheduler croit qu'aucune entrée n'a
+été utilisée. Il rappelle le bloc avec 9 \dots 13, le bloc renvoie encore
+$10{,}5$, et ainsi de suite : la sortie se remplit de doublons.
+\end{piege}
+
+Ce bloc a un rapport fixe ($4 \to 1$). En pratique, on en ferait un
+\f{decim\_block} avec \f{decim=4}, sans \f{forecast} ni \f{consume}.
+\f{basic\_block} devient indispensable quand le rapport \textbf{dépend des
+données}.
+
+\subsection{Les blocs conditionnels : renvoyer 0}
+
+Un bloc qui ne produit une sortie que si une condition est remplie renvoie
+souvent 0. C'est valide, \textbf{à condition de consommer} ce qu'il a examiné :
+
+\begin{center}
+\begin{tabularx}{\linewidth}{c c X}
+\toprule
+\textbf{consume} & \textbf{return} & \textbf{Effet} \\
+\midrule
+$> 0$ & 0 & le flux avance, rien n'est émis : le cas normal quand la condition est fausse \\
+0 & 0 & rien ne bouge : valide seulement si \f{forecast} demande plus de données \\
+0 & $> 0$ & émettre sans consommer (une source, ou un bloc qui répète) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+C'est exactement ce que fait \f{preamble\_detect} quand il n'y a que du bruit :
+\begin{lstlisting}[style=py]
+elif pos is None:      # no preamble found
+    ret_val = 0
+...
+self.consume_each(N)   # the examined samples are discarded
+return ret_val
+\end{lstlisting}
+
+Un \f{sync\_block} peut aussi renvoyer 0, mais il consomme alors 0 entrée : il ne
+peut pas << jeter >> des échantillons. C'est pour ça qu'un bloc conditionnel doit
+être un \f{basic\_block}.
+
+% =====================================================================
+\section{Les fichiers \texttt{.py}, \texttt{.block.yml} et \texttt{.grc}}
+% =====================================================================
+
+Un bloc du module, c'est \textbf{deux fichiers qui se répondent}, et un
+flowgraph, c'est \textbf{deux fichiers de plus}. Les confondre est la source
+de beaucoup d'erreurs.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=1.1cm and 1.2cm]
+  \node[blk=cpurple, minimum width=5.2cm, minimum height=1.4cm] (yml)
+    {\f{grc/LELEC210X\_tutorial.block.yml}\\ \footnotesize nom, paramètres, ports,\\ \footnotesize ligne de code à générer};
+  \node[blk=cpurple, minimum width=5.2cm, minimum height=1.4cm, right=3.2cm of yml] (py)
+    {\f{python/tutorial.py}\\ \footnotesize la classe \f{tutorial}\\ \footnotesize et son traitement};
+  \node[blk=cblue, minimum width=5.2cm, minimum height=1.4cm, below=1.6cm of yml] (grc)
+    {\f{apps/Project\_LELEC210X.grc}\\ \footnotesize ton schéma (blocs + liens)};
+  \node[blk=cblue, minimum width=5.2cm, minimum height=1.4cm, below=1.6cm of py] (gen)
+    {\f{apps/Project\_LELEC210X.py}\\ \footnotesize généré par GRC, exécuté};
+  \draw[arr] (yml) -- node[lbl, left]{GRC sait\\ dessiner le bloc} (grc);
+  \draw[arr] (grc) -- node[lbl, above]{Generate} (gen);
+  \draw[arr] (py) -- node[lbl, right]{\f{import LELEC210X}\\ (copie installée)} (gen);
+  \draw[arr, dashed] (yml) -- node[lbl, above]{\f{make:} doit appeler\\ la bonne classe} (py);
+\end{tikzpicture}
+\caption{Les quatre fichiers et leurs relations.}
+\end{figure}
+
+\subsection{Le \texttt{.block.yml} : la << notice >> du bloc pour GRC}
+
+Il ne contient \emph{aucun} traitement. Il dit à GRC comment afficher le bloc et
+quelle ligne Python écrire dans le script généré :
+
+\begin{lstlisting}[style=plain]
+id: LELEC210X_tutorial
+label: LELEC210X Tutorial Block
+templates:
+  imports: import LELEC210X
+  make: LELEC210X.tutorial(${offset}, ${amplitude})   # -> calls __init__
+  callbacks:
+  - set_offset(${offset})                             # -> called live when it changes
+parameters:
+  - id: offset
+    dtype: float
+inputs:
+  - dtype: complex                                    # must match in_sig of the .py
+outputs:
+  - dtype: complex                                    # must match out_sig of the .py
+\end{lstlisting}
+
+\begin{itemize}
+  \item \f{make} devient, dans le script généré, l'appel au constructeur \f{\_\_init\_\_} de la classe.
+  \item \f{callbacks} explique pourquoi bouger un slider appelle \f{set\_offset()} \emph{pendant} l'exécution.
+  \item Les types des \f{inputs}/\f{outputs} doivent correspondre au \f{in\_sig}/\f{out\_sig} du \f{.py}. Sinon GRC accepte la connexion mais le flowgraph plante au lancement.
+\end{itemize}
+
+\subsection{Le \texttt{.grc} et le \texttt{.py} généré}
+
+\begin{itemize}
+  \item Le \f{.grc} est un fichier texte (YAML) qui décrit ton schéma : blocs,
+  valeurs des paramètres, positions, liens. C'est \emph{lui} la source.
+  \item Le \f{.py} du même nom est \textbf{généré} par GRC (bouton
+  \emph{Generate} ou \emph{Run}). \textbf{Ne le modifie jamais à la main} : il
+  est écrasé à chaque génération.
+  \item Les variables du flowgraph (\f{samp\_rate}, \f{detection\_threshold},
+  \f{Ideal\_CFO}, \dots) sont des blocs \emph{Variable} du \f{.grc} ; elles
+  apparaissent comme \f{self.detection\_threshold = ...} dans le \f{.py}.
+\end{itemize}
+
+\begin{piege}[Piège : GRC réécrit le .grc]
+Si GRC a un flowgraph ouvert et que tu (ou quelqu'un d'autre) modifies le
+\f{.grc} sur le disque, le prochain enregistrement depuis GRC \textbf{écrase} la
+modification avec la version qu'il a en mémoire. Ferme le flowgraph avant de
+modifier le fichier à la main, ou fais la modification directement dans GRC.
+\end{piege}
+
+% =====================================================================
+\section{Le module \texttt{gr-LELEC210X} et le dossier \texttt{telecom/}}
+% =====================================================================
+
+Un \emph{module out-of-tree} (OOT) est un paquet de blocs qui ne fait pas partie
+de GNU Radio lui-même et qu'on installe à côté. \f{gr-LELEC210X} est le module
+du cours ; tout son contenu est dans \f{telecom/}. Sa structure vient de
+\f{gr\_modtool}, l'outil qui génère le squelette standard d'un module.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[blk=cpurple, minimum width=7.6cm, minimum height=3.3cm, align=left, anchor=north west] (a) at (0,0)
+  {\textbf{Code des blocs (tu modifies)}\\[2pt]
+   \f{python/*.py} : le traitement\\
+   \f{python/\_\_init\_\_.py} : liste des blocs importés\\
+   \f{python/utils.py} : fonctions partagées\\
+   \f{grc/*.block.yml} : description pour GRC\\
+   \f{python/CMakeLists.txt} : fichiers à installer};
+  \node[blk=cteal, minimum width=7.6cm, minimum height=3.3cm, align=left, anchor=north west] (b) at (8.1,0)
+  {\textbf{Utilisation}\\[2pt]
+   \f{apps/*.grc} : flowgraphs (Project, Test\_SDR)\\
+   \f{apps/*.py} : scripts générés depuis les \f{.grc}\\
+   \f{apps/export/} : résultats des simulations\\
+   \f{apps/plot\_*.py} : tracés comparatifs\\
+   \f{tests/test\_chain.py} : tests sans GNU Radio};
+  \node[blk=cgray, minimum width=7.6cm, minimum height=3.3cm, align=left, anchor=north west] (c) at (0,-3.7)
+  {\textbf{Construction et installation}\\[2pt]
+   \f{CMakeLists.txt} : recette CMake du module\\
+   \f{cmake/} : scripts CMake fournis par GNU Radio\\
+   \f{environment.yml} : définition de l'env. conda\\
+   \f{build-conda/} : build pour conda\\
+   \f{build/} : build pour le GNU Radio système};
+  \node[draw=cgray, dashed, rounded corners=3pt, minimum width=7.6cm, minimum height=3.3cm, align=left, anchor=north west, font=\small] (d) at (8.1,-3.7)
+  {\textbf{Restes du squelette (à ignorer)}\\[2pt]
+   \f{lib/}, \f{include/} : pour des blocs C++\\
+   \f{swig/} : liaison C++ $\to$ Python\\
+   \f{docs/} : documentation doxygen\\
+   \f{MANIFEST.md} : fiche du module\\
+   \f{examples/} : vide};
+\end{tikzpicture}
+\caption{Le contenu de \f{telecom/}, regroupé par rôle.}
+\end{figure}
+
+Les dossiers \f{lib/}, \f{include/} et \f{swig/} servent aux blocs écrits en
+C++, qui eux sont vraiment compilés. Ici tous les blocs sont en Python, donc
+ces dossiers sont presque vides. C'est aussi pourquoi \f{\_\_init\_\_.py}
+commence par un \f{try: from .LELEC210X\_swig import *} qui échoue sans
+conséquence.
+
+\begin{retenir}[Ajouter un nouveau bloc]
+\begin{enumerate}[leftmargin=*,nosep]
+  \item Créer \f{python/mon\_bloc.py} (la classe) et \f{grc/LELEC210X\_mon\_bloc.block.yml}.
+  \item Ajouter \f{mon\_bloc.py} dans la liste de \f{python/CMakeLists.txt} et le \f{.yml} dans \f{grc/CMakeLists.txt}.
+  \item Ajouter \f{from .mon\_bloc import mon\_bloc} dans \f{python/\_\_init\_\_.py}.
+  \item Installer (voir section~\ref{sec:cmake}), puis recharger les blocs dans GRC. Le détail de chaque étape est en section~\ref{sec:newblock}.
+\end{enumerate}
+\end{retenir}
+
+% =====================================================================
+\section{Les environnements Python}
+\label{sec:envs}
+% =====================================================================
+
+\subsection{Ce qu'est un environnement}
+
+Un environnement Python, c'est \textbf{un interpréteur \f{python} et son
+propre dossier \f{site-packages}}, où sont installés les paquets (numpy,
+gnuradio, \dots). Quand un script fait \f{import LELEC210X}, Python cherche
+\emph{uniquement} dans le \f{site-packages} de l'interpréteur qui l'exécute.
+Deux environnements différents ne se voient pas.
+
+Sur ta machine, il y en a trois :
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[envbox/.style={blk=#1, text width=4.7cm, minimum height=4.9cm, align=left, anchor=north, font=\footnotesize}]
+  \node[envbox=cgray] (sys) at (0,0)
+  {\textbf{\small Système (Arch)}\\[3pt]
+   Python 3.14 : \f{/usr/bin/python3}\\[3pt]
+   Paquets dans :\\ \f{/usr/lib/python3.14/}\\ \f{\ \ site-packages/}\\
+   \quad gnuradio (paquet pacman)\\
+   \quad LELEC210X : désinstallé\\[3pt]
+   GRC : \f{/usr/bin/gnuradio-companion}};
+  \node[envbox=cteal] (con) at (5.5,0)
+  {\textbf{\small Conda \f{lelec210x}}\\[3pt]
+   Python 3.12 : \f{\ldots/envs/lelec210x/bin/}\\[3pt]
+   Paquets dans :\\ \f{\ldots/envs/lelec210x/lib/}\\ \f{\ \ python3.12/site-packages/}\\
+   \quad gnuradio, numpy, scipy\\
+   \quad LELEC210X (via \f{build-conda/})\\[3pt]
+   GRC : celui de l'environnement activé};
+  \node[envbox=camber] (uv) at (11,0)
+  {\textbf{\small \f{.venv} (uv)}\\[3pt]
+   Python 3.10\\[3pt]
+   Paquets dans :\\ \f{.venv/lib/python3.10/}\\ \f{\ \ site-packages/}\\
+   \quad numpy, pandas, \dots\\
+   \quad \textbf{pas de GNU Radio}\\[3pt]
+   Utilisé par \f{uv run \ldots}};
+  \node[ttl=cteal, above=0.15cm of con] {celui à utiliser pour GNU Radio};
+\end{tikzpicture}
+\caption{Les trois environnements de ta machine. Chacun a sa propre copie des
+paquets.}
+\end{figure}
+
+\subsection{Activer un environnement}
+
+\f{conda activate lelec210x} modifie la variable \f{PATH} du terminal pour que
+\f{python}, \f{gnuradio-companion} et \f{cmake} désignent ceux de l'environnement,
+et définit \f{\$CONDA\_PREFIX} (le dossier racine de l'environnement). Cela ne
+vaut \emph{que pour ce terminal}.
+
+\begin{lstlisting}[style=sh]
+conda activate lelec210x
+which gnuradio-companion      # must print .../envs/lelec210x/bin/gnuradio-companion
+echo $CONDA_PREFIX            # /home/john/miniconda3/envs/lelec210x
+python -c "import LELEC210X, os; print(os.path.dirname(LELEC210X.__file__))"
+\end{lstlisting}
+
+La dernière commande dit exactement quelle copie du module sera chargée.
+
+\begin{piege}
+Lancer GRC sans avoir activé conda démarre le GNU Radio \emph{système}, qui lit
+la copie de \f{/usr} : souvent une ancienne version de ton code. Tout semble
+fonctionner, mais tes modifications << n'ont aucun effet >>.
+\end{piege}
+
+\subsection{Ce que fait vraiment l'activation : la variable \texttt{PATH}}
+
+Quand tu tapes une commande (\f{python}, \f{cmake}, \f{gnuradio-companion}), le
+shell la cherche dans les dossiers de la variable \f{PATH}, \textbf{dans
+l'ordre}, et lance la première trouvée. \f{conda activate lelec210x} ajoute
+simplement \f{\textasciitilde/miniconda3/envs/lelec210x/bin} \emph{en tête} de
+\f{PATH} :
+\begin{lstlisting}[style=plain]
+before:  /usr/local/bin : /usr/bin : ...
+after:   /home/john/miniconda3/envs/lelec210x/bin : /usr/local/bin : /usr/bin : ...
+\end{lstlisting}
+Tout exécutable présent dans \f{envs/lelec210x/bin/} masque celui du même nom
+dans \f{/usr/bin} : pas seulement \f{python}, mais aussi \f{gnuradio-companion}
+et \f{cmake}. La commande \f{which -a gnuradio-companion} liste toutes les
+versions trouvées ; la première est celle qui sera lancée.
+
+\begin{piege}[Les limites de l'activation]
+\begin{itemize}[leftmargin=*,nosep]
+  \item Elle ne vaut que pour \textbf{ce terminal}.
+  \item Le \textbf{menu des applications} n'est pas concerné : une icône lance toujours le GNU Radio du système.
+  \item Un \textbf{chemin complet} (\f{/usr/bin/gnuradio-companion}) contourne \f{PATH}.
+\end{itemize}
+\end{piege}
+
+\subsection{\texttt{site-packages} et \texttt{sys.path}}
+
+Un \f{site-packages} est le dossier où sont installés les \textbf{paquets tiers}
+d'une installation Python (numpy, PyQt, gnuradio, LELEC210X\dots), par
+opposition à la \textbf{bibliothèque standard} (\f{os}, \f{sys}, \f{math}),
+livrée avec l'interpréteur.
+
+À chaque \f{import X}, Python parcourt une liste de dossiers, \f{sys.path}, dans
+l'ordre, et prend le premier \f{X} trouvé. Celle de ton environnement conda :
+\begin{lstlisting}[style=plain]
+~/miniconda3/envs/lelec210x/lib/python3.12                  <- standard library
+~/miniconda3/envs/lelec210x/lib/python3.12/lib-dynload
+~/miniconda3/envs/lelec210x/lib/python3.12/site-packages    <- gnuradio, numpy, LELEC210X
+\end{lstlisting}
+Pour savoir d'où vient un module : \f{python -c "import numpy; print(numpy.\_\_file\_\_)"}.
+
+Au démarrage, le module standard \f{site} remplit cette liste et lit les fichiers
+\f{.pth} qu'il trouve dans les \f{site-packages} ; chacun ajoute des dossiers. C'est
+ainsi que les parties du projet installées par uv en \textbf{mode éditable}
+(\f{classification/src}, \f{telecom}\dots) sont importables sans réinstallation,
+à l'inverse du module GNU Radio, qui lit une copie.
+
+\subsection{Comment fonctionne un \texttt{venv} (le \texttt{.venv} de uv)}
+
+Un \f{venv} n'est \textbf{pas} une installation complète de Python : il
+réutilise un interpréteur existant (l'interpréteur \emph{de base}) et y ajoute
+\textbf{son propre} \f{site-packages}. Tout repose sur \f{.venv/pyvenv.cfg} :
+\begin{lstlisting}[style=plain]
+home = /home/john/.local/share/uv/python/cpython-3.10-linux-x86_64-gnu/bin
+version_info = 3.10
+include-system-site-packages = false
+\end{lstlisting}
+\begin{itemize}
+  \item \f{home} désigne l'interpréteur de base : ici un CPython 3.10 téléchargé
+  et géré par uv, \emph{pas} le Python d'Arch. La bibliothèque standard vient de là.
+  \item Les paquets installés vont dans \f{.venv/lib/python3.10/site-packages/}.
+\end{itemize}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l X}
+\toprule
+\f{include-system-site-packages} & \textbf{\f{sys.path} contient\dots} \\
+\midrule
+\f{false} (ton cas) & seulement le \f{site-packages} du \f{.venv} : isolation totale \\
+\f{true} & celui du \f{.venv}, \emph{puis} celui de l'interpréteur de base \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+<< System >> désigne ici l'\textbf{interpréteur de base}, pas Arch. Même avec
+\f{true}, le \f{.venv} ne verrait donc pas le GNU Radio de
+\f{/usr/lib/python3.14/site-packages/} : autre interpréteur, autre version.
+L'isolation rend le projet \textbf{reproductible} : ce que voit le \f{.venv}
+correspond exactement à \f{pyproject.toml} et \f{uv.lock}. C'est aussi pourquoi
+\f{test\_chain.py} ne se lance pas avec \f{uv run} : il a besoin de GNU Radio.
+
+\subsection{Conda est différent}
+
+Un environnement conda n'est \textbf{pas} un venv : il n'a pas de
+\f{pyvenv.cfg} et ne dépend d'aucun interpréteur de base. C'est un
+\textbf{préfixe complet}, organisé comme un mini-\f{/usr} (\f{bin/}, \f{lib/},
+\f{include/}, \f{share/}), qui contient aussi des logiciels qui ne sont pas du
+Python : GNU Radio et ses bibliothèques C++, Qt, CMake. C'est ce qui permet
+d'écrire \f{CMAKE\_INSTALL\_PREFIX=\$CONDA\_PREFIX}.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l X X}
+\toprule
+ & \textbf{\f{.venv} (uv)} & \textbf{conda \f{lelec210x}} \\
+\midrule
+Interpréteur & emprunté (CPython 3.10 de uv) & le sien (3.12) \\
+Bibliothèque standard & celle de la base & la sienne \\
+\f{site-packages} & le sien, isolé & le sien \\
+Logiciels hors Python & non & oui (GNU Radio, Qt, CMake\dots) \\
+Rôle & classification, tracés, \f{uv run} & GNU Radio et le module télécom \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% =====================================================================
+\section{CMake : configurer, construire, installer}
+\label{sec:cmake}
+% =====================================================================
+
+\subsection{Pourquoi << recompiler >> du Python ?}
+
+Le mot est trompeur : tes blocs étant en Python, rien n'est compilé. CMake sert
+ici à \textbf{copier} tes fichiers aux endroits où GNU Radio les cherche :
+\begin{itemize}[nosep]
+  \item \f{<prefix>/lib/python3.X/site-packages/LELEC210X/} : les \f{.py} (lus par \f{import LELEC210X}) ;
+  \item \f{<prefix>/share/gnuradio/grc/blocks/} : les \f{.block.yml} (lus par GRC pour sa palette).
+\end{itemize}
+
+\subsection{Les trois étapes}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.5cm and 0.7cm]
+  \node[blk=cpurple, minimum width=3.2cm] (lists) {\f{CMakeLists.txt}\\ \footnotesize la recette};
+  \node[blk=cgray, minimum width=3.4cm, right=of lists] (conf) {\textbf{1. \f{cmake ..}}\\ \footnotesize configurer};
+  \node[blk=camber, minimum width=3.6cm, right=of conf] (cache) {\f{CMakeCache.txt}\\ \footnotesize préfixe, Python,\\ \footnotesize GNU Radio trouvé};
+  \node[blk=cgray, minimum width=3.4cm, below=1.2cm of conf] (build) {\textbf{2. \f{cmake -{}-build .}}\\ \footnotesize préparer};
+  \node[blk=cgray, minimum width=3.4cm, right=of build] (inst) {\textbf{3. \f{... -{}-target install}}\\ \footnotesize copier};
+  \node[blk=cteal, minimum width=3.4cm, right=of inst] (pref) {\f{<prefix>/\ldots}\\ \footnotesize copie utilisée};
+  \draw[arr] (lists) -- (conf);
+  \draw[arr] (conf) -- node[lbl, above]{écrit} (cache);
+  \draw[arr] (conf) -- (build);
+  \draw[arr] (build) -- (inst);
+  \draw[arr] (inst) -- (pref);
+  \draw[arr, dashed] (cache.south) |- node[lbl, pos=0.25, right]{lu à chaque fois} ($(inst.north)+(0,0.4)$) -- (inst.north);
+\end{tikzpicture}
+\caption{Les trois étapes. Le cache, écrit une fois, fixe l'endroit où tout sera installé.}
+\end{figure}
+
+\begin{description}[leftmargin=0pt, style=nextline]
+\item[1. Configurer : \f{cmake ..} (une fois, à la création du dossier de build)]
+CMake lit les \f{CMakeLists.txt} du projet (le \f{..}), cherche GNU Radio et
+Python, et décide où installer (\f{CMAKE\_INSTALL\_PREFIX}). Il enregistre ses
+réponses dans \f{CMakeCache.txt}. \textbf{Relancé plus tard dans le même dossier,
+il réutilise ces réponses}, quel que soit l'environnement actif.
+
+\item[2. Construire : \f{cmake -{}-build .}]
+Prépare les fichiers. Pour un module Python, presque rien à faire.
+
+\item[3. Installer : \f{cmake -{}-build . -{}-target install}]
+Copie les fichiers sous le préfixe. Chaque ligne affichée \f{-{}- Installing:} ou
+\f{-{}- Up-to-date:} donne le chemin de destination : c'est le meilleur moyen de
+vérifier où part ton code.
+\end{description}
+
+\subsection{Quand relancer quoi}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{X l}
+\toprule
+\textbf{Ce que tu as modifié} & \textbf{À lancer} \\
+\midrule
+Le code d'un \f{.py} existant & l'installation \\
+Un \f{.block.yml} existant & l'installation, puis recharger les blocs dans GRC \\
+Un \f{CMakeLists.txt}, un nouveau bloc & l'installation (elle reconfigure seule, voir ci-dessous) \\
+Une option \f{-D...} (préfixe, \dots) & \f{cmake ..} avec la nouvelle option \\
+Une valeur dans le \f{.grc} (seuil, \f{Ideal\_*}, \dots) & rien : regénérer/relancer dans GRC \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{retenir}[La reconfiguration est automatique]
+Le \f{Makefile} généré vérifie, à chaque build, si un \f{CMakeLists.txt} a été
+modifié depuis la dernière configuration. Si oui, il relance lui-même la
+configuration avant d'installer (on voit alors passer \f{-{}- Configuring done}).
+Relancer \f{cmake ..} à la main après avoir modifié un \f{CMakeLists.txt}, comme
+le conseille le TP, est donc une habitude de sécurité, sans être obligatoire.
+\f{cmake ..} n'est \emph{vraiment} nécessaire que pour créer un dossier de
+build, changer une option \f{-D}, ou réparer un cache incohérent.
+\end{retenir}
+
+Après une installation, \textbf{un simple Run dans GRC suffit} pour un
+changement Python : chaque Run démarre un nouveau processus qui recharge le
+module. Pour un \f{.yml} modifié, il faut recharger les blocs de GRC (ou le
+redémarrer).
+
+\subsection{Ce que fait chaque commande, concrètement}
+
+\begin{center}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{4.1cm} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Commande} & \textbf{Elle lit} & \textbf{Elle écrit} \\
+\midrule
+\f{cmake ..} (configurer) & les \f{CMakeLists.txt} du dossier source \f{..} & \f{CMakeCache.txt}, \f{Makefile}, un \f{cmake\_install.cmake} par sous-dossier \\
+\f{cmake -{}-build .} (construire) & le \f{Makefile} & les fichiers construits (ici surtout des \f{.pyc}, via \f{python\_compile\_helper.py}) \\
+\f{cmake -{}-build . -{}-target install} & les \f{cmake\_install.cmake} & la copie dans \f{site-packages} et \f{grc/blocks}, plus \f{install\_manifest.txt} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{itemize}
+  \item \f{cmake ..} ne copie rien : il cherche GNU Radio (\f{find\_package(Gnuradio "3.8" REQUIRED)})
+  et Python, calcule les destinations, et génère les instructions. Le générateur
+  de ton dossier est << Unix Makefiles >>, donc \f{cmake -{}-build .} revient à taper \f{make}.
+  \item Dans \f{python/cmake\_install.cmake}, on trouve les instructions de copie, par exemple
+  \f{file(INSTALL DESTINATION ".../site-packages/LELEC210X" ...)}.
+\end{itemize}
+
+\subsection{Les options \texttt{-D} et \texttt{\$CONDA\_PREFIX}}
+
+\f{-DNOM=valeur} définit une variable CMake \emph{avant} la lecture des
+\f{CMakeLists.txt}, et l'enregistre dans le cache. \f{\$CONDA\_PREFIX} n'est pas
+une option CMake mais une variable du shell, remplie par \f{conda activate} :
+elle est remplacée par son contenu avant que CMake ne démarre. Si conda n'est
+pas activé, elle est vide, et l'option devient \f{-DCMAKE\_INSTALL\_PREFIX=}.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l X}
+\toprule
+\textbf{Option} & \textbf{Rôle} \\
+\midrule
+\f{CMAKE\_INSTALL\_PREFIX} & \textbf{où installer} : utilisé à l'étape d'installation \\
+\f{CMAKE\_PREFIX\_PATH} & \textbf{où chercher les dépendances} : \f{find\_package} regarde là avant \f{/usr} \\
+\f{-G Ninja} (Windows) & utiliser Ninja au lieu de Make pour l'étape de build \\
+\f{CMAKE\_BUILD\_TYPE=Release} (Windows) & compilation optimisée ; sans effet pour du Python \\
+\f{GR\_PYTHON\_DIR} (Windows) & dossier exact des \f{.py}, car conda range \f{site-packages} autrement sous Windows \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Sans \f{CMAKE\_PREFIX\_PATH}, CMake pourrait trouver le GNU Radio d'Arch
+(\f{/usr/lib/cmake/gnuradio}) au lieu de celui de conda, et configurer le module
+pour la mauvaise version de Python.
+
+\subsection{Choisir explicitement le dossier : \texttt{-S} et \texttt{-B}}
+
+Avec \f{cmake <source>}, le dossier de build est \textbf{toujours le dossier
+courant} : le chemin donné ne désigne que la source.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l l X}
+\toprule
+\textbf{Où tu es} & \textbf{Commande} & \textbf{Dossier de build utilisé} \\
+\midrule
+\f{telecom/build-conda/} & \f{cmake ..} & \f{telecom/build-conda/} \\
+\f{telecom/} & \f{cmake .} & \textbf{\f{telecom/} lui-même} (à éviter) \\
+n'importe où & \f{cmake -S <src> -B <dir>} & \f{<dir>} \\
+n'importe où & \f{cmake -{}-build <dir>} & \f{<dir>}, donc la destination de son cache \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{piege}[Le build << in-source >>]
+\f{cmake .} lancé depuis \f{telecom/} mélange les fichiers générés
+(\f{CMakeCache.txt}, \f{Makefile}, \f{CMakeFiles/}\dots) avec tes sources. Le
+projet n'a aucune protection contre ça. Depuis \f{telecom/}, la forme sûre est :
+\begin{lstlisting}[style=sh]
+cmake -S . -B build-conda -DCMAKE_INSTALL_PREFIX=$CONDA_PREFIX -DCMAKE_PREFIX_PATH=$CONDA_PREFIX
+cmake --build build-conda --target install
+\end{lstlisting}
+Le nom du dossier de build est écrit dans la commande : impossible de se tromper de dossier.
+\end{piege}
+
+\subsection{Ne pas réutiliser un dossier pour une autre installation}
+
+Relancer \f{cmake .. -DCMAKE\_INSTALL\_PREFIX=...} dans un dossier déjà configuré
+remplace bien le préfixe, mais \textbf{pas} le GNU Radio et le Python déjà
+trouvés (\f{Gnuradio\_DIR}, \f{PYTHON\_EXECUTABLE}), qui restent dans le cache :
+\f{CMAKE\_PREFIX\_PATH} ne sert qu'aux recherches qui n'ont pas encore été faites.
+On obtient un dossier mélangé, qui installerait par exemple les \f{.py} dans un
+\f{python3.14/site-packages} de conda que son Python 3.12 ne lit jamais.
+Pour changer d'installation : un dossier neuf, ou supprimer \f{CMakeCache.txt}.
+
+\subsection{Un dossier de build = une installation de GNU Radio}
+
+C'est le point qui cause le plus de problèmes. Chaque dossier de build est lié
+\emph{pour toujours} au préfixe choisi lors de son premier \f{cmake ..}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.6cm and 1.4cm]
+  \node[blk=cpurple, minimum width=3.4cm, minimum height=1.6cm] (code) {\f{telecom/python/}\\ \f{telecom/grc/}};
+  \node[blk=cgray, minimum width=3.6cm, above right=0.3cm and 1.4cm of code] (b1) {\f{build/}\\ \footnotesize prefix = \f{/usr}};
+  \node[blk=cteal, minimum width=3.6cm, below right=0.3cm and 1.4cm of code] (b2) {\f{build-conda/}\\ \footnotesize prefix = \f{\$CONDA\_PREFIX}};
+  \node[blk=cgray, minimum width=4.2cm, right=1.3cm of b1] (c1) {copie dans \f{/usr/lib/\ldots}\\ \footnotesize lue par le GRC système};
+  \node[blk=cteal, minimum width=4.2cm, right=1.3cm of b2] (c2) {copie dans \f{envs/lelec210x/\ldots}\\ \footnotesize lue par le GRC conda};
+  \draw[arr] (code) -- (b1); \draw[arr] (code) -- (b2);
+  \draw[arr] (b1) -- node[lbl, above]{install} (c1);
+  \draw[arr] (b2) -- node[lbl, above]{install} (c2);
+\end{tikzpicture}
+\caption{Deux dossiers de build, deux copies indépendantes. Installer depuis le
+mauvais dossier met à jour une copie que ton GRC ne lit jamais.}
+\end{figure}
+
+Pour vérifier à quoi est lié un dossier de build :
+\begin{lstlisting}[style=sh]
+grep -E "^(CMAKE_INSTALL_PREFIX|PYTHON_EXECUTABLE)" CMakeCache.txt
+\end{lstlisting}
+
+Pour créer un dossier de build propre pour conda (comme dans \f{environment.yml}) :
+\begin{lstlisting}[style=sh]
+conda activate lelec210x
+cd telecom && mkdir -p build-conda && cd build-conda
+cmake .. -DCMAKE_INSTALL_PREFIX=$CONDA_PREFIX -DCMAKE_PREFIX_PATH=$CONDA_PREFIX
+cmake --build . && cmake --build . --target install
+\end{lstlisting}
+
+\begin{itemize}
+  \item \f{CMAKE\_INSTALL\_PREFIX=\$CONDA\_PREFIX} : installer dans l'environnement
+  conda (sans \f{sudo}). Sans cette option, CMake choisit \f{/usr/local}, où le
+  GNU Radio de conda ne regarde pas.
+  \item \f{CMAKE\_PREFIX\_PATH=\$CONDA\_PREFIX} : chercher GNU Radio d'abord dans
+  conda, et pas dans le système.
+  \item Sous Windows, la commande du TP fait la même chose avec
+  \f{\%CONDA\_PREFIX\%\textbackslash Library} et précise \f{GR\_PYTHON\_DIR}.
+\end{itemize}
+
+\begin{piege}[Le piège rencontré en pratique]
+Un camarade modifiait son code, réinstallait, et ne voyait aucun changement (un
+\f{return 8000} de test donnait toujours un CFO estimé de 0). Il installait
+depuis \f{build/} (lié à \f{/usr}) alors que son GRC était celui de conda.
+Solution : installer depuis \f{build-conda/}.
+\end{piege}
+
+\subsection{Désinstaller une copie}
+
+\f{install\_manifest.txt}, dans le dossier de build, liste tous les fichiers
+copiés. La cible \f{uninstall} s'en sert pour les retirer :
+\begin{lstlisting}[style=sh]
+cd telecom/build && sudo make uninstall     # removes the copy in /usr
+rm -rf telecom/build                        # only AFTER the uninstall
+\end{lstlisting}
+Supprimer le dossier de build \emph{avant} de désinstaller laisse des fichiers
+orphelins dans \f{/usr}, sans liste pour les retrouver.
+
+\subsection{Ajouter un nouveau bloc, en détail}
+\label{sec:newblock}
+
+Exemple : un bloc \f{mon\_bloc}, dans \f{python/mon\_bloc.py} et
+\f{grc/LELEC210X\_mon\_bloc.block.yml}.
+
+\paragraph{Les listes d'installation.}
+L'installation ne copie que les fichiers \textbf{explicitement listés}. Dans
+\f{python/CMakeLists.txt}, ajoute le fichier \textbf{avant le mot
+\f{DESTINATION}}, qui n'est pas un fichier mais le mot-clé indiquant où copier :
+\begin{lstlisting}[style=plain]
+GR_PYTHON_INSTALL(
+    FILES
+    __init__.py
+    tutorial.py
+    mon_bloc.py                 # <- added here
+    packet_generator.py
+    ...
+    rf215_cfg_stream_sender.py DESTINATION ${GR_PYTHON_DIR}/LELEC210X
+)
+\end{lstlisting}
+Même principe dans \f{grc/CMakeLists.txt} pour le \f{.yml} (sinon le bloc
+n'apparaît pas dans la palette de GRC).
+
+\paragraph{L'import dans \texttt{\_\_init\_\_.py}.}
+GRC écrit dans le flowgraph généré la ligne \f{make:} du \f{.yml}, par exemple
+\f{LELEC210X.mon\_bloc(...)}. Un paquet Python n'expose que ce que son
+\f{\_\_init\_\_.py} importe ; sans la ligne suivante, le flowgraph plante avec
+\f{AttributeError: module 'LELEC210X' has no attribute 'mon\_bloc'}.
+\begin{lstlisting}[style=py]
+from .tutorial import tutorial  # noqa: F401
+from .mon_bloc import mon_bloc  # noqa: F401
+#     ^ the file mon_bloc.py   ^ the class defined in that file
+\end{lstlisting}
+Le \f{.} signifie << dans le même paquet >>. \f{\# noqa: F401} est un simple
+commentaire pour les outils de vérification de code.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.75cm]
+  \tikzset{b/.style={blk=#1, minimum width=11cm, minimum height=0.8cm, align=left, font=\footnotesize}}
+  \node[b=cpurple] (a) {\f{LELEC210X\_mon\_bloc.block.yml} \quad \f{make: LELEC210X.mon\_bloc(...)}};
+  \node[b=cblue, below=of a] (b) {\f{Project\_LELEC210X.py} (généré) \quad \f{LELEC210X.mon\_bloc(...)}};
+  \node[b=cteal, below=of b] (c) {\f{\_\_init\_\_.py} \quad \f{from .mon\_bloc import mon\_bloc} \hfill (étape 3)};
+  \node[b=cteal, below=of c] (d) {\f{mon\_bloc.py} \quad \f{class mon\_bloc(...)} \hfill (copié grâce à l'étape 2)};
+  \draw[arr] (a) -- node[lbl, right]{GRC écrit cette ligne} (b);
+  \draw[arr] (b) -- node[lbl, right]{Python cherche dans le paquet installé} (c);
+  \draw[arr] (c) -- (d);
+\end{tikzpicture}
+\caption{Les noms doivent correspondre à chaque maillon.}
+\end{figure}
+
+Il suffit ensuite d'installer :
+\f{cmake -{}-build build-conda -{}-target install}. Les lignes
+\f{-{}- Installing: .../mon\_bloc.py} et \f{.../LELEC210X\_mon\_bloc.block.yml}
+doivent apparaître.
+
+\begin{piege}[La dernière ligne de \texttt{\_\_init\_\_.py}]
+Elle contient des caractères parasites (\f{\textasciigrave n}), probablement un saut de ligne
+mal collé depuis PowerShell, qui placent l'import de \f{rf215\_cfg\_vector\_sender}
+dans un commentaire. C'est sans conséquence (ce fichier n'existe pas), mais
+ajoute tes lignes \emph{au-dessus}.
+\end{piege}
+
+% =====================================================================
+\section{La plateforme SDR}
+% =====================================================================
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.9cm and 1.0cm]
+  \node[blk=camber, minimum width=2.8cm] (rf) {\textbf{AT86RF215}\\ \footnotesize antenne $\to$ I/Q};
+  \node[blk=cpurple, minimum width=2.8cm, right=1.6cm of rf] (fpga) {\textbf{FPGA}\\ \footnotesize récupère les I/Q};
+  \node[blk=cpurple, minimum width=2.8cm, below=of fpga] (mem) {\textbf{Mémoire}\\ \footnotesize partagée};
+  \node[blk=cpurple, minimum width=2.8cm, below=of mem] (hps) {\textbf{HPS (Linux)}\\ \footnotesize processeur ARM};
+  \node[blk=cteal, minimum width=2.8cm, right=2.2cm of fpga] (src) {\textbf{TCP Source}\\ \footnotesize reçoit les I/Q};
+  \node[blk=cteal, minimum width=2.8cm, right=2.2cm of hps] (cfg) {\textbf{Config Sender}\\ \footnotesize envoie les réglages};
+  \begin{scope}[on background layer]
+    \node[cont, fit=(rf), inner sep=0.35cm, label={[ttl]above:RF shield}] {};
+    \node[cont, fit=(fpga)(hps), inner sep=0.35cm, label={[ttl]above:DE10-Nano (SoC)}] {};
+    \node[cont, fit=(src)(cfg), inner sep=0.35cm, label={[ttl]above:PC (GNU Radio)}] {};
+  \end{scope}
+  \draw[arr=cteal] (rf) -- (fpga);
+  \draw[arr=cteal] (fpga) -- (mem);
+  \draw[arr=cteal] (mem) -- (hps);
+  \draw[arr=cteal] (hps.east) ++(0,0.2) -| node[lbl, pos=0.75, left]{TCP} ($(src.south west)+(-0.6,0)$) |- (src.west);
+  \draw[arr=ccoral, dashed] (cfg.west) ++(0,-0.2) -- ($(hps.east)+(0,-0.2)$);
+  \draw[arr=ccoral, dashed] (hps.west) -| node[lbl, pos=0.75, left]{SPI} (rf.south);
+\end{tikzpicture}
+\caption{Chemin des données (trait plein) et de la configuration (pointillés).}
+\end{figure}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l X}
+\toprule
+\textbf{Terme} & \textbf{Signification et rôle} \\
+\midrule
+SDR & \emph{Software-Defined Radio} : le traitement radio est fait en logiciel (GNU Radio). \\
+RF shield & Carte d'extension enfichée sur une autre (<< shield >> comme sur Arduino), qui porte la partie radio. \\
+AT86RF215 & Le \emph{transceiver} (émetteur-récepteur) du shield : il ramène le signal en bande de base et le numérise en I/Q. \\
+DE10-Nano & Carte de développement Terasic, construite autour d'un SoC Intel Cyclone~V. \\
+SoC & \emph{System-on-Chip} : FPGA + processeur + mémoire sur une seule puce. \\
+FPGA & Circuit logique reprogrammable : reçoit les échantillons au rythme exact de la puce radio, sans jamais en rater. \\
+HPS & \emph{Hard Processor System} : le processeur ARM gravé dans le SoC, qui fait tourner Linux et gère le réseau. \\
+TCP & Protocole réseau fiable. Deux connexions : les I/Q vers le PC (port 2103), la configuration vers la carte. \\
+SPI & Bus série simple (4 fils) : le HPS écrit les réglages (fréquence, gain) dans les registres de l'AT86RF215. \\
+192.168.1.2 & Adresse IP fixe de la carte, dans une plage privée (RFC 1918). Liaison directe par câble, donc pas de DHCP. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{retenir}
+Avec la vraie radio, c'est la puce qui impose le rythme des échantillons :
+\textbf{pas de Throttle} dans \f{Test\_SDR}. Pour tester la liaison :
+\f{ping 192.168.1.2}.
+\end{retenir}
+
+\clearpage
+% =====================================================================
+\section{La chaîne de réception du projet}
+% =====================================================================
+
+\subsection{Les blocs de \texttt{Project\_LELEC210X.grc}}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.45cm and 0.45cm]
+  \tikzset{b/.style={blk=#1, minimum width=2.25cm, minimum height=1.15cm, font=\footnotesize}}
+  \node[b=camber] (gen) {\textbf{Packet}\\ \textbf{Generator}\\ CFO, STO, $a$};
+  \node[b=camber, right=of gen] (noise) {\textbf{+ bruit}\\ $\sigma_w = 0.02$};
+  \node[b=cgray, right=of noise] (lpf) {\textbf{Passe-bas}\\ 190\,kHz};
+  \node[b=cpurple, right=of lpf] (det) {\textbf{Preamble}\\ \textbf{detect}\\ seuil $\lambda$};
+  \node[b=cpurple, right=of det] (sync) {\textbf{Synchro}\\ CFO (Moose)\\ STO};
+  \node[b=cpurple, below=1.0cm of sync] (dem) {\textbf{Demod}\\ non cohérente};
+  \node[b=cpurple, left=of dem] (par) {\textbf{Parser}\\ sync word, CRC};
+  \node[b=cteal, left=of par] (st) {\textbf{Packet}\\ \textbf{stats}\\ BER, PER};
+  \draw[arr] (gen) -- (noise); \draw[arr] (noise) -- (lpf); \draw[arr] (lpf) -- (det);
+  \draw[arr] (det) -- (sync); \draw[arr] (sync) -- (dem); \draw[arr] (dem) -- (par); \draw[arr] (par) -- (st);
+  \node[lbl, below=0.1cm of det] {\f{Ideal\_Detector}};
+  \node[lbl, above=0.1cm of sync] {\f{Ideal\_CFO}, \f{Ideal\_STO}};
+  \node[ttl=camber, above=0.15cm of gen.north east, anchor=south] {simulation seulement};
+\end{tikzpicture}
+\caption{La chaîne simulée. En mode mesure, le générateur et le bruit sont
+remplacés par la \f{TCP Source} ; le reste est identique.}
+\end{figure}
+
+\begin{description}[leftmargin=0pt, style=nextline]
+\item[Packet Generator] Crée un paquet (préambule \f{0xAA} $\times 4$, sync word,
+payload, CRC), le module en 2-CPFSK, applique un STO et un CFO tirés au hasard
+(CFO uniforme entre 8 et 10\,kHz, paramètres \f{8e3, 10e3} du bloc), puis règle
+l'amplitude $a$ pour obtenir le $\varepsilon/N_0$ demandé. Il attache les vraies
+valeurs au paquet sous forme de \emph{tags}.
+\item[Passe-bas] Limite le bruit hors bande. Il conserve $\sum_k |h[k]|^2 = 0.9355$
+de la puissance du bruit blanc, et laisse le signal intact.
+\item[Preamble detect] Somme l'énergie sur des fenêtres de $L = 64$ échantillons et
+compare au seuil $\lambda$.
+\item[Synchronization] Estime et corrige le CFO (algorithme de Moose) et le STO
+fractionnaire (dérivée seconde de la phase).
+\item[Demodulation] Corrélation de chaque symbole avec les deux tons $\pm\Delta f$,
+décision sur le module (non cohérente : la phase $\varphi_0$ n'est pas estimée).
+\item[Parser] Trouve le sync word dans les bits, extrait la payload, vérifie le CRC.
+\item[Packet stats] Compare aux vraies valeurs, calcule BER, PER, RMSE, et exporte
+les résultats dans \f{apps/export/}.
+\end{description}
+
+\subsection{Les interrupteurs \texttt{Ideal\_*}}
+
+En simulation, le générateur connaît les vraies valeurs. Chaque \f{Ideal\_*} = 1
+remplace un estimateur par cette vérité, ce qui permet d'isoler l'effet de
+chaque bloc :
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l X X}
+\toprule
+\textbf{Variable} & \textbf{= 1 (idéal)} & \textbf{= 0 (réel)} \\
+\midrule
+\f{Ideal\_Detector} & début de paquet lu dans le tag & détecteur d'énergie \\
+\f{Ideal\_CFO} & CFO lu dans le tag \f{"cfo"} & ta fonction \f{cfo\_estimation()} \\
+\f{Ideal\_STO} & STO déduit de la position de détection & \f{sto\_estimation()} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Le flowgraph passe \f{(1 - Ideal\_CFO)} au bloc de synchronisation comme
+paramètre \f{enable\_Moose} : avec \f{Ideal\_CFO = 1}, ta fonction n'est
+\emph{jamais appelée}.
+
+\subsection{Le mode simulation du détecteur}
+
+Avec \f{simulation = 1} et \f{Ideal\_Detector = 0}, le détecteur d'énergie
+\textbf{travaille normalement} : il décide seul \emph{si} et \emph{où} il y a un
+paquet, sans regarder les tags, et un paquet qu'il ne trouve pas est manqué. Les
+tags servent seulement à \textbf{juger après coup} chaque déclenchement :
+
+\begin{center}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{5.2cm} X}
+\toprule
+\textbf{Situation} & \textbf{Ce que fait le bloc} \\
+\midrule
+Aucun tag en vue (que du bruit) & fausse alarme : détection annulée, rien n'est transmis \\
+Détection avant le début du paquet & annulée ; le bloc saute juste avant le paquet pour le chercher à nouveau \\
+Détection dans le préambule & valide : le paquet est transmis, avec \f{detection\_latency} \\
+Détection après le préambule & annulée : le paquet est manqué \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Sans ce filtrage, chaque fausse alarme enverrait environ 7\,000 échantillons de
+bruit dans la chaîne, et donnerait un faux paquet impossible à relier à un
+paquet envoyé. Avec lui, les erreurs sont mesurées \textbf{séparément} : fausses
+alarmes (ligne \f{[DETECT]}), détections manquées (panneau dédié), BER et PER
+(sur de vrais paquets uniquement).
+
+\begin{center}
+\begin{tabularx}{\linewidth}{c c X}
+\toprule
+\f{simulation} & \f{Ideal\_Detector} & \textbf{Comportement} \\
+\midrule
+1 & 1 & pas de détecteur d'énergie : position lue dans le tag (détection parfaite) \\
+1 & 0 & vrai détecteur, résultat filtré par les tags \\
+0 & 0 & mode SDR : vrai détecteur, les fausses alarmes passent dans la chaîne \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{piege}[Une simulation un peu optimiste]
+Avec la vraie radio, une fausse alarme n'est pas filtrée : elle produit un paquet
+erroné et peut occuper le récepteur au moment où un vrai paquet arrive. Le saut
+<< juste avant le paquet >> de la simulation est impossible en réalité. Avec
+$P_{FA} = 10^{-5}$ par fenêtre, l'effet est faible, mais à signaler en comparant
+simulation et mesures.
+\end{piege}
+
+\subsection{Démodulation cohérente ou non cohérente}
+
+Les deux démodulateurs calculent la même corrélation par symbole,
+$r_1 = \frac{1}{T}\int y\, e_{s_1}^*\,dt$ et $r_0 = \frac{1}{T}\int y\, e_{s_0}^*\,dt$,
+deux nombres complexes tournés de la phase inconnue $\varphi_0$ du canal. La
+différence est dans ce qu'on compare :
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l X X}
+\toprule
+ & \textbf{Cohérente} & \textbf{Non cohérente} \\
+\midrule
+Critère & $\operatorname{Re}\{r_1\}$ vs $\operatorname{Re}\{r_0\}$ & $|r_1|$ vs $|r_0|$ \\
+Connaître $\varphi_0$ & oui (bloc de phase en plus) & non : $|e^{j\varphi_0} r| = |r|$ \\
+BER (FSK orthogonale) & $\tfrac12 \operatorname{erfc}\sqrt{\varepsilon/2N_0}$ & $\tfrac12 e^{-\varepsilon/2N_0}$ \\
+$\varepsilon/N_0$ pour BER $= 10^{-3}$ & $\approx 9{,}8$\,dB & $\approx 10{,}9$\,dB \\
+$\varepsilon/N_0$ pour BER $= 10^{-5}$ & $\approx 12{,}9$\,dB & $\approx 13{,}4$\,dB \\
+Dans le projet & non & \textbf{oui} (\f{demodulate()}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+La perte est inférieure à 1\,dB dans la zone utile. L'écart d'environ 2\,dB
+observé entre la chaîne idéale et la théorie non cohérente a une autre cause :
+avec $h = 0{,}5$, les deux tons ne sont pas orthogonaux sur un symbole
+($|\operatorname{sinc}(h)| \approx 0{,}64$ au lieu de 0).
+
+\subsection{Choix du seuil de détection}
+
+Le seuil se règle sur le bruit seul, pour une probabilité de fausse alarme
+$P_{FA} = 10^{-5}$ par fenêtre. Le bruit à l'entrée du détecteur a la variance
+$\sigma_f^2 = \sigma_w^2 \sum_k |h[k]|^2$ (le filtre en retire une partie), et
+$2T/\sigma_f^2$ suit un $\chi^2$ à $2L$ degrés de liberté :
+\[
+\lambda = \frac{\sigma_f^2}{2}\, F^{-1}_{\chi^2_{2L}}\!\left(1 - P_{FA}\right)
+        = \frac{0.02^2 \times 0.9355}{2}\, F^{-1}_{\chi^2_{128}}\!\left(1 - 10^{-5}\right)
+        \approx 0.0389 .
+\]
+
+\begin{piege}[La << pfa >> affichée par GRC]
+La ligne \f{[DETECT] ... Threshold exceeded X times over Y attempts} compte
+\emph{toutes} les fenêtres au-dessus du seuil, y compris celles qui contiennent
+un vrai paquet. Elle ne mesure la $P_{FA}$ que si les paquets sont invisibles :
+mettre \f{EsN0\_min = EsN0\_max = -50} et beaucoup de paquets
+(bien plus de $1/P_{FA}$ fenêtres).
+\end{piege}
+
+\subsection{Lire les sorties}
+
+\begin{description}[leftmargin=0pt, style=nextline]
+\item[Terminal]
+\f{sent 1500 packets} = points de $\varepsilon/N_0$ $\times$ \f{Npackets} ;
+\f{packets detected} = paquets trouvés par le détecteur ;
+\f{received with K error(s)} = paquets dont le CRC échoue ;
+le BER global mélange tous les SNR et ne veut pas dire grand-chose seul.
+\item[\f{gnu\_output\_esn0\_vs\_error\_rate.png}]
+BER et PER mesurés (sur les paquets \emph{détectés}) et courbes théoriques AWGN.
+La résolution est limitée : 100 paquets de 800 bits ne permettent pas de mesurer
+un BER inférieur à $\approx 1.25 \cdot 10^{-5}$ ; un point à 0 erreur s'affiche
+comme une chute verticale.
+\item[\f{gnu\_output\_esn0\_vs\_estimators.png}]
+RMSE du CFO (normalisé par le débit $B$), erreur de timing (en symboles, latence
+de détection + STO + début de trame), SNR estimé, taux de détections manquées.
+\item[\f{gnu\_output\_cfo\_histogram.png}]
+Distribution des CFO estimés ; une barre isolée vers $-12.5$\,kHz signale des
+repliements (limite de Moose $|\Delta f_c| \le B/2N$).
+\item[\f{gnu\_output\_trace.csv}]
+Une ligne par paquet, avec vraies valeurs et estimations : la source la plus
+précise pour diagnostiquer quel bloc fait perdre des paquets.
+\end{description}
+
+\begin{astuce}
+Chaque simulation \textbf{écrase} les fichiers \f{gnu\_output*}. Renomme-les
+(\f{ideal\_*}, \f{full\_*}, \dots) avant de relancer, puis superpose les
+résultats avec la variable \f{SUMMARIES} de \f{plot\_summaries.py}.
+\end{astuce}
+
+% =====================================================================
+\section{Les tags}
+\label{sec:tags}
+% =====================================================================
+
+Un \textbf{tag} (\emph{stream tag}) est une étiquette attachée à
+\textbf{un échantillon précis} d'un flux. Il transporte une information
+\emph{à propos} de cet échantillon, sans modifier sa valeur, et voyage avec lui à
+travers les buffers.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.8cm]
+  \foreach \i in {0,...,15}{
+    \ifnum\i=7 \draw[fill=camber!20, draw=camber] (\i,0) rectangle ++(0.65,0.65);
+    \else \draw[fill=black!4, draw=black!40] (\i,0) rectangle ++(0.65,0.65); \fi}
+  \draw[camber, line width=1pt] (7.32,0.65) -- (7.32,1.15);
+  \node[blk=camber, minimum width=4.8cm, minimum height=0.7cm, font=\footnotesize] at (7.32,1.55)
+    {key \f{"cfo"} \quad value 9406.2};
+  \node[lbl] at (7.32,-0.45) {offset = 5000 (position absolue)};
+  \draw[arr] (-0.2,-0.9) -- node[lbl, below]{le flux s'écoule, le tag reste attaché à son échantillon} (16,-0.9);
+\end{tikzpicture}
+\caption{Un tag sur un flux d'échantillons.}
+\end{figure}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l l X}
+\toprule
+\textbf{Champ} & \textbf{Exemple} & \textbf{Sens} \\
+\midrule
+\f{offset} & 5000 & position absolue de l'échantillon, comptée depuis le début du flowgraph \\
+\f{key} & \f{"cfo"} & le nom de l'information \\
+\f{value} & 9406.2 & sa valeur \\
+\f{srcid} & (optionnel) & le bloc qui l'a créé \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+La clé et la valeur sont des \textbf{PMT} (\emph{Polymorphic Types}), le format
+d'échange de GNU Radio entre blocs C++ et Python :
+\begin{lstlisting}[style=py]
+pmt.intern("cfo")         # str   -> PMT symbol (for keys)
+pmt.from_double(9406.2)   # float -> PMT
+pmt.from_long(1)          # int   -> PMT
+pmt.to_python(tag.value)  # PMT   -> Python value
+\end{lstlisting}
+
+\subsection{Écrire et lire un tag}
+
+\begin{lstlisting}[style=py]
+# write: attach a tag to the output item at absolute position abs_offset
+self.add_item_tag(0, abs_offset, pmt.intern("est_cfo"), pmt.from_double(self.cfo))
+
+# read: tags on input 0 between relative indices 0 and n of this call
+for tag in self.get_tags_in_window(0, 0, n):
+    key, value = pmt.to_python(tag.key), pmt.to_python(tag.value)
+\end{lstlisting}
+
+\f{self.nitems\_written(0)} donne le nombre d'éléments déjà produits sur la
+sortie 0 : l'élément \f{i} de l'appel en cours a donc l'offset absolu
+\f{nitems\_written(0) + i}. \f{self.nitems\_read(0)} fait de même pour l'entrée.
+
+\subsection{À quoi servent-ils dans le projet}
+
+Les échantillons ne disent ni << je suis le début d'un paquet >>, ni << le vrai
+CFO vaut 9,4\,kHz >>. Les tags font voyager ces informations jusqu'à
+\f{packet\_stats}, qui réunit, pour chaque paquet, la vérité et toutes les
+estimations.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.28cm]
+  \tikzset{b/.style={blk=#1, minimum width=3.4cm, minimum height=0.75cm, font=\footnotesize}}
+  \tikzset{t/.style={font=\footnotesize, anchor=west, align=left}}
+  \node[b=camber] (g) {\f{packet\_generator}};
+  \node[b=cpurple, below=of g] (d) {\f{preamble\_detect}};
+  \node[b=cpurple, below=of d] (s) {\f{synchronization}};
+  \node[b=cpurple, below=of s] (m) {\f{demodulation}};
+  \node[b=cpurple, below=of m] (p) {\f{packet\_parser}};
+  \node[b=cteal, below=of p] (k) {\f{packet\_stats}};
+  \foreach \a/\b in {g/d,d/s,s/m,m/p,p/k}{\draw[arr] (\a) -- (\b);}
+  \node[t, right=0.5cm of g] {écrit \f{ID}, \f{payload\_id}, \f{cfo}, \f{sto}, \f{offset}, \f{amp}, \f{esn0}};
+  \node[t, right=0.5cm of d] {transmet, ajoute \f{detection\_latency} (et \f{est\_noise\_power})};
+  \node[t, right=0.5cm of s] {transmet, ajoute \f{est\_cfo}, \f{est\_sto}, \f{est\_sig\_pow}};
+  \node[t, right=0.5cm of m] {transmet, offset converti d'échantillons en bits (\f{// 8})};
+  \node[t, right=0.5cm of p] {transmet, ajoute \f{crc\_ok}, \f{payload\_start}};
+  \node[t, right=0.5cm of k] {lit tout : CSV, résumé, figures};
+\end{tikzpicture}
+\caption{Le parcours des tags dans la chaîne simulée.}
+\end{figure}
+
+C'est aussi ce que lisent les modes \f{Ideal\_*} : \f{Ideal\_CFO = 1} lit
+simplement le tag \f{cfo} au lieu d'appeler \f{cfo\_estimation()}.
+
+\subsection{La propagation}
+
+Par défaut, GNU Radio recopie automatiquement les tags des entrées vers les
+sorties, selon une politique réglée par \f{set\_tag\_propagation\_policy()} :
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l X}
+\toprule
+\textbf{Politique} & \textbf{Comportement} \\
+\midrule
+\f{TPP\_ALL\_TO\_ALL} (défaut) & chaque tag d'entrée est recopié sur toutes les sorties \\
+\f{TPP\_ONE\_TO\_ONE} & entrée $i$ vers sortie $i$ \\
+\f{TPP\_DONT} & aucune recopie : le bloc s'en charge lui-même \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+La recopie automatique conserve l'offset (multiplié par le rapport de débit
+déclaré), ce qui convient à un bloc $1 \to 1$ ou à rapport fixe, mais pas à un
+bloc dont le rapport dépend des données. Les blocs de traitement du projet
+utilisent donc \f{TPP\_DONT} et recopient les tags à la main :
+\f{demodulation} divise l'offset par 8, et \f{packet\_parser} place tous les tags
+d'un paquet sur \emph{le} vecteur de sortie qui contient sa charge utile.
+
+\subsection{Tags et messages}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l X X}
+\toprule
+ & \textbf{Tag} & \textbf{Message} \\
+\midrule
+Attaché à & un échantillon précis & rien : événement indépendant \\
+Transporté par & les buffers de flux & des ports de message dédiés \\
+Arrive & exactement avec son échantillon & dès qu'il est envoyé (asynchrone) \\
+Exemple & << le CFO de \emph{ce} paquet vaut 9,4\,kHz >> & << bouton appuyé : envoie un paquet >> (\f{trig}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\clearpage
+% =====================================================================
+\section{Les blocs du module, fiche par fiche}
+\label{sec:blocks}
+% =====================================================================
+
+\subsection{Les paramètres communs}
+
+Presque tous les blocs reçoivent la même liste \f{common\_params}, décodée par
+\f{parse\_common\_params()} (\f{utils.py}) :
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l l X}
+\toprule
+\textbf{Clé} & \textbf{Valeur (\f{Project\_LELEC210X})} & \textbf{Sens} \\
+\midrule
+\f{data\_rate} & 50\,000 & débit $B$ en bit/s, donc $T = 20\,\mu$s \\
+\f{fdev} & 12\,500 & déviation $\Delta f = B/4$, donc $h = 0{,}5$ \\
+\f{samp\_rate} & 400\,000 & fréquence d'échantillonnage $f_s$ \\
+\f{oversampling} & 8 & $R = f_s/B$ échantillons par bit \\
+\f{preamble\_len} & 4 & octets de préambule (\f{0xAA} $\times 4$) \\
+\f{sync\_word} & \f{"3E2A54B7"} & converti en tableau de 32 bits \\
+\f{payload\_len} & 100 & octets de charge utile \\
+\f{crc\_len} & 1 & octet de CRC \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Valeurs déduites : \f{hdr\_len} $= 4 + 4 = 8$ octets, \f{packet\_len}
+$= 8 + 100 + 1 = 109$ octets, soit 872 bits, \textbf{6\,976 échantillons}
+(17,4\,ms).
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l X}
+\toprule
+\textbf{Flowgraph} & \textbf{Blocs du module utilisés} \\
+\midrule
+\f{Project\_LELEC210X} (simulation) & \f{packet\_generator}, \f{preamble\_detect}, \f{synchronization}, \f{demodulation}, \f{packet\_parser}, \f{packet\_stats} \\
+\f{Test\_SDR} (radio) & \f{tcp\_source}, \f{rf215\_cfg\_stream\_sender} \\
+Aucun des deux & \f{packet\_sender}, \f{onQuery\_noise\_estimation}, \f{tutorial} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% ---------------------------------------------------------------------
+\subsection{\texttt{packet\_generator} : l'émetteur simulé}
+
+\textbf{Rôle :} fabriquer des paquets CPFSK, leur appliquer le canal (CFO, STO,
+amplitude) et les séparer par du silence.
+\textbf{Classe :} \f{sync\_block}, source ; sortie \f{complex64}.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{4.4cm} l X}
+\toprule
+\textbf{Paramètre} & \textbf{Valeur} & \textbf{Rôle} \\
+\midrule
+\f{Npackets} & 100 & paquets \emph{par} point de $\varepsilon/N_0$ \\
+\f{EsN0\_min/max}, \f{n\_EsN0} & 5, 20, 15 & balayage : 15 valeurs de 5 à 20\,dB \\
+\f{noise\_std} & 0,02 & $\sigma_w$ du bruit ajouté après le bloc \\
+\f{osr\_tx} & 64 & suréchantillonnage interne (STO fractionnaire) \\
+\f{add\_sto} & \f{1 - Ideal\_STO} & appliquer un STO aléatoire \\
+\f{cfo\_min}, \f{cfo\_max} & 8e3, 10e3 & plage du CFO tiré par paquet \\
+\f{zero\_samples\_fixed/rand} & 5000, 0 & silence entre paquets \\
+\f{payload\_random}, \f{pkt\_regen} & 1, 1 & charge utile aléatoire, renouvelée à chaque cycle \\
+\f{seed} & 1234 & pour que \f{packet\_stats} régénère les mêmes octets \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{enumerate}
+  \item Le préambule et le sync word sont modulés une seule fois, à la construction.
+  \item Pour chaque nouveau paquet : 100 octets tirés avec \f{(seed, content\_id)},
+  CRC-8 (polynôme \f{0x07}, init \f{0xFF}), modulation, concaténation.
+  \item Canal : STO (voir ci-dessous) puis CFO (multiplication par $e^{j2\pi\,\mathrm{cfo}\, n/f_s}$).
+  \item Amplitude : $a = \sqrt{\sigma_w^2\, 10^{(\varepsilon/N_0)/10} / R}$.
+  \item Le \textbf{même} paquet (même charge utile, CFO et STO) est émis 15 fois de
+  suite, une fois par $\varepsilon/N_0$ ; seule l'amplitude change.
+  \item \f{work()} alterne entre silence (zéros) et paquet ; après
+  $100 \times 15 = 1\,500$ émissions, il renvoie $-1$ (\f{WORK\_DONE}).
+\end{enumerate}
+\textbf{Tags écrits} sur le premier échantillon de chaque paquet : \f{ID},
+\f{payload\_id}, \f{cfo}, \f{sto}, \f{offset}, \f{amp}, \f{esn0}.
+
+\subsubsection*{Comment le STO est généré}
+
+Un STO est un retard. Un retard d'un nombre entier d'échantillons est trivial
+(le silence entre paquets le fait déjà), mais un retard \emph{fractionnaire}
+est impossible à obtenir en décalant un tableau d'échantillons : les valeurs
+<< entre >> deux échantillons n'existent pas. L'astuce :
+
+\begin{enumerate}
+  \item moduler le paquet à \f{osr\_tx} $= 64$ échantillons par symbole (un point tous les $T/64 = 0{,}3125\,\mu$s) ;
+  \item garder un point sur $64/8 = 8$, à partir de l'indice \f{sto\_idx} : on revient
+  à 8 échantillons par symbole, mais échantillonnés \f{sto\_idx}$\times T/64$ plus tard.
+\end{enumerate}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.215cm, y=1cm]
+  \draw[black!30] (0,0) -- (64,0);
+  \foreach \n in {0,...,64}{\fill[black!35] (\n,{0.8*cos(deg(pi/2*\n/64*2))}) circle (0.06);}
+  \foreach \n in {3,11,...,59}{\fill[cpurple] (\n,{0.8*cos(deg(pi/2*\n/64*2))}) circle (0.17);}
+  \draw[black!40, dashed] (0,-1.1) -- (0,1.1); \draw[black!40, dashed] (64,-1.1) -- (64,1.1);
+  \node[lbl, anchor=west] at (66,0.5) {gris : 64 points/symbole};
+  \node[lbl, anchor=west, text=cpurple] at (66,-0.1) {violet : 1 sur 8,};
+  \node[lbl, anchor=west, text=cpurple] at (66,-0.55) {depuis \f{sto\_idx = 3}};
+\end{tikzpicture}
+\caption{Retard de $3/64\,T$, soit $3/8$ d'échantillon de réception, sans interpolation.}
+\end{figure}
+
+\begin{lstlisting}[style=py]
+sto          = self.rng.random()                                         # uniform in [0, 1)
+self.sto     = sto / (self.drate * self.osr_rx)                          # seconds: sto x Ts
+self.sto_idx = np.round(sto * self.used_osr / self.osr_rx).astype(int)   # 0..8
+drawn_packet = drawn_packet[self.sto_idx :: int(self.used_osr / self.osr_rx)]  # step 64/8 = 8
+\end{lstlisting}
+
+Le bloc connaît les deux cadences : \f{osr\_rx} $= 8$ vient de
+\f{common\_params}, \f{osr\_tx} $= 64$ de son paramètre ; le pas est leur
+rapport, qui doit donc être entier. Le retard simulé va de 0 à \textbf{un
+échantillon} de réception (et non un symbole, contrairement au commentaire du
+code), par pas de 1/8 d'échantillon. Le gros décalage que corrige le récepteur
+vient en fait de la position de déclenchement du détecteur. Avec
+\f{Ideal\_STO = 1}, \f{add\_sto = 0} et le paquet est modulé directement à 8.
+
+% ---------------------------------------------------------------------
+\subsection{\texttt{tcp\_source} : les échantillons de la radio}
+
+\textbf{Rôle :} recevoir les I/Q envoyés par la DE10-Nano et les convertir en
+\f{complex64}. \textbf{Classe :} \f{sync\_block}, source.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l l X}
+\toprule
+\textbf{Paramètre} & \textbf{Valeur (\f{Test\_SDR})} & \textbf{Rôle} \\
+\midrule
+\f{host}, \f{port} & \f{192.168.1.2}, 2103 & adresse de la carte, port du flux I/Q \\
+\f{scale} & $2^{15}$ & ramène les entiers 16 bits dans $[-1, +1]$ \\
+\f{swap\_iq} & False & inverse I et Q \\
+\f{big\_endian} & False & ordre des octets \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\f{start()} ouvre la connexion et lance un \textbf{thread} qui empile les octets
+reçus dans une file, pour que le réseau ne bloque jamais le scheduler.
+\f{work()} vide la file : 4 octets par échantillon (I puis Q sur 16 bits). Sans
+données, il attend au plus 50\,ms puis renvoie 0. Au-delà de 4\,Mio en attente,
+les données les plus anciennes sont \textbf{jetées} silencieusement.
+
+% ---------------------------------------------------------------------
+\subsection{\texttt{rf215\_cfg\_stream\_sender} : les réglages de la puce radio}
+
+\textbf{Ce n'est pas un bloc GNU Radio} : c'est une classe Python sans ports, que
+GRC utilise comme un objet en appelant ses méthodes \f{set\_xxx()} (callbacks).
+Chaque réglage devient une écriture de registre de l'AT86RF215, envoyée par TCP
+(port 2104, distinct du flux I/Q) puis par SPI, sous la forme
+\f{W0x0109=05m0F} (<< écrire \f{05} dans \f{0x0109}, bits du masque \f{0F} seulement >>).
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.4cm]
+  \tikzset{b/.style={blk=#1, minimum width=2.65cm, minimum height=1.05cm, font=\footnotesize}}
+  \node[b=camber] (a) {\textbf{Gain}\\ \f{rx\_gain}, \f{agc\_*}};
+  \node[b=cpurple, right=of a] (b) {\textbf{Mélangeur}\\ \f{cf} (PLL)};
+  \node[b=cpurple, right=of b] (c) {\textbf{Filtre analog.}\\ \f{rxbw}, \f{ifshift}};
+  \node[b=cgray, right=of c] (d) {\textbf{Convertisseur}\\ analog. $\to$ num.};
+  \node[b=cteal, right=of d] (e) {\textbf{Filtre num.}\\ \f{rxdfe\_cut}, \f{\_sr}};
+  \foreach \x/\y in {a/b,b/c,c/d,d/e}{\draw[arr] (\x) -- (\y);}
+  \node[lbl, above=0.15cm of a] {antenne};
+  \node[lbl, above=0.15cm of e] {I/Q vers le FPGA};
+\end{tikzpicture}
+\caption{La chaîne de réception dans l'AT86RF215, et le paramètre de chaque étage.}
+\end{figure}
+
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{3.1cm} >{\raggedright\arraybackslash}p{2.6cm} X}
+\toprule
+\textbf{Paramètre} & \textbf{Valeur} & \textbf{Rôle} \\
+\midrule
+\f{cf} & 880,009\,MHz & porteuse, générée par une PLL : code $= (f - 754\,\mathrm{MHz})/13\,\mathrm{MHz} \times 2^{16}$, pas $\approx 198$\,Hz. Tout écart avec l'émetteur devient le CFO. \\
+\f{rxbw} & 800\,kHz & largeur du filtre \textbf{analogique} (12 valeurs de 160\,kHz à 2\,MHz) : protège le convertisseur des signaux forts voisins \\
+\f{rx\_ifshift} & 0 & décale la fréquence intermédiaire interne (facteur 1,25) pour éviter une raie parasite \\
+\f{rxdfe\_sr} & 400\,kHz & fréquence d'échantillonnage des I/Q (4\,MHz divisés par un entier) : doit être égale au \f{samp\_rate} \\
+\f{rxdfe\_cut} & 4 & coupure du filtre \textbf{numérique}, en fraction de $f_s/2$ (0 $\to$ 0,25 \dots 4 $\to$ 1,0) : ici 200\,kHz \\
+\f{rx\_gain} & 10\,dB $\to$ \f{//3} = 3 & gain manuel, par pas de 3\,dB (d'où le \f{//3}) \\
+\f{agc\_on} & 0 & gain automatique (désactivé) \\
+\f{agc\_target} & $-30$ & niveau visé par l'AGC, en dBFS ($-21$ à $-42$) \\
+\f{agc\_avgs} & 8 & échantillons moyennés par l'AGC (8, 16, 32, 64) \\
+\f{agc\_input} & 0 & point de mesure de l'AGC (avant ou après le filtre numérique) \\
+\f{ip\_address}, \f{port} & \f{IP\_addr}, 2104 & connexion TCP de configuration \\
+\f{chunk} & 2048 & enregistré mais jamais utilisé \\
+\f{r\_rx\_gain}, \f{r\_rssi} & 0, 0 & demander la lecture du gain ou du RSSI \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Pourquoi l'AGC est désactivé :} entre deux paquets, un AGC remonterait le
+gain sur le bruit, puis le réduirait en plein préambule. Le niveau changerait
+pendant la détection, alors que le seuil du détecteur suppose un bruit constant.
+
+\begin{piege}[Deux anomalies du code]
+\f{set\_agc\_input()} écrit \f{self.agc\_on << 6} au lieu de
+\f{self.agc\_input << 6}, et \f{init\_configuration()} n'envoie jamais
+\f{agc\_input} ni \f{agc\_avgs}. Sans conséquence tant que l'AGC est désactivé.
+\end{piege}
+
+% ---------------------------------------------------------------------
+\subsection{Le filtre passe-bas (bloc standard)}
+
+\f{fir\_filter\_ccf} avec \f{firdes.low\_pass(1, 400e3, 190e3, 16e3)} :
+61 coefficients, gain 1 dans la bande, $\sum|h|^2 = 0{,}9355$, retard de
+30 échantillons. Ce retard est la valeur \f{Tag\_delay} passée au détecteur pour
+recaler les tags.
+
+% ---------------------------------------------------------------------
+\subsection{\texttt{preamble\_detect} : trouver les paquets}
+
+\textbf{Rôle :} ignorer le bruit, repérer le début de chaque paquet, transmettre
+exactement un paquet. \textbf{Classe :} \f{basic\_block}, \f{complex64} $\to$
+\f{complex64}, rapport variable.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l l X}
+\toprule
+\textbf{Paramètre} & \textbf{Valeur} & \textbf{Rôle} \\
+\midrule
+\f{threshold} & 0,03891 & seuil $\lambda$ (modifiable en direct) \\
+\f{enable} & 1 & active le bloc \\
+\f{filter\_len} & 64 & taille $L$ des fenêtres d'énergie \\
+\f{simulation} & 1 & filtrage des détections par les tags \\
+\f{ideal\_detect} & \f{Ideal\_Detector} & position lue dans le tag \\
+\f{query} & 0 & estimation du bruit (mode SDR) \\
+\f{sim\_tag\_delay} & 30 & retard du filtre \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{itemize}
+  \item \textbf{Mode détection} : lit $N + 2L$ échantillons mais n'en consomme que
+  $N$ (pour ne pas rater un préambule à cheval sur deux appels). Rien trouvé :
+  \f{consume\_each(N)}, \f{return 0}.
+  \item \textbf{Mode transmission} : recopie $8 \cdot 8 \cdot (109+1) + 8 = 7\,048$ échantillons.
+  \item \f{forecast} demande \f{max(n + 2L, 256)}.
+  \item Tags ajoutés : \f{detection\_latency}, et éventuellement \f{est\_noise\_power}.
+\end{itemize}
+
+% ---------------------------------------------------------------------
+\subsection{\texttt{synchronization} : corriger CFO et STO}
+
+\textbf{Classe :} \f{basic\_block}, \f{complex64} $\to$ \f{complex64}.
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l l X}
+\toprule
+\textbf{Paramètre} & \textbf{Valeur} & \textbf{Rôle} \\
+\midrule
+\f{enable\_STO\_est} & \f{1 - Ideal\_STO} & \f{sto\_estimation()} ou STO déduit de \f{detection\_latency} \\
+\f{enable\_Moose} & \f{1 - Ideal\_CFO} & \f{cfo\_estimation()} ou CFO lu dans le tag \\
+\f{N\_Moose} & 2 & longueur des blocs répétés \\
+\f{cfo\_precorrection} & 0 & décalage connu retiré avant Moose \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{itemize}
+  \item \textbf{Phase 1}, une fois par paquet : \f{forecast} demande l'en-tête
+  ($8 \times 64 = 512$ échantillons) ; estimation du CFO, puis du STO sur l'en-tête
+  corrigé, mesure de la puissance, tags \f{est\_cfo}, \f{est\_sto}, \f{est\_sig\_pow} ;
+  puis \f{consume\_each(sto)} et \f{return 0}.
+  \item \textbf{Phase 2} : multiplication par $e^{-j2\pi\,\mathrm{cfo}\,t}$, avec un temps
+  $t$ continu d'un appel à l'autre ; 7\,040 échantillons transmis ; à la fin,
+  \f{osr - sto} échantillons de plus consommés pour réaligner le flux.
+  \item La docstring dit << header stripped >>, mais le paquet est transmis
+  \emph{avec} son en-tête : c'est le parser qui cherche le sync word.
+\end{itemize}
+
+% ---------------------------------------------------------------------
+\subsection{\texttt{demodulation} : des échantillons aux bits}
+
+\f{basic\_block}, \f{complex64} $\to$ \f{uint8} (un bit par élément), rapport fixe
+$8 \to 1$ (il pourrait être un \f{decim\_block}). \f{forecast} demande
+$8n$ échantillons pour $n$ bits ; \f{general\_work} appelle \f{demodulate()}
+(non cohérente) et consomme $8n$. Les tags sont recalés : \f{offset // 8}.
+
+% ---------------------------------------------------------------------
+\subsection{\texttt{packet\_parser} : charge utile et CRC}
+
+\f{basic\_block}, entrée \f{uint8} (bits), sortie \textbf{vectorielle}
+\f{(uint8, 100)} : un élément de sortie = une charge utile. À chaque appel :
+\begin{enumerate}[nosep]
+  \item \f{forecast} demande $(109 + 1) \times 8 = 880$ bits ;
+  \item corrélation de l'en-tête avec le sync word (bits convertis en $\pm1$) : le pic donne l'indice \f{i} du début de la charge utile ;
+  \item extraction de 100 octets et du CRC, vérification du CRC-8 ;
+  \item émission de la charge utile \textbf{même si le CRC est faux}, pour distinguer << reçu mais faux >> de << jamais détecté >> ;
+  \item tags \f{crc\_ok} et \f{payload\_start} ; \f{consume\_each(880)}, \f{return 1}.
+\end{enumerate}
+
+% ---------------------------------------------------------------------
+\subsection{\texttt{packet\_stats} : mesurer les performances}
+
+\f{sync\_block}, sink, entrée \f{(uint8, 100)}. Paramètres principaux :
+\f{seed} et \f{payload\_random} (régénérer la charge utile envoyée),
+\f{sim\_noise\_power} $= \sigma_w^2$, \f{enbw} (bande équivalente du filtre, pour
+le SNR estimé), \f{packets\_per\_esn0}, \f{out\_prefix} (\f{./export/gnu\_output}),
+\f{save\_full\_trace}. \f{work()} transforme les tags de chaque paquet en un
+enregistrement et compte les bits faux ; \f{stop()} écrit les CSV, affiche
+\f{[STATS]} et trace les figures (\f{stats\_plots.py}).
+
+% ---------------------------------------------------------------------
+\subsection{\texttt{onQuery\_noise\_estimation} : le bruit à la demande}
+
+\f{basic\_block}, sink, avec un port de message de sortie \f{NoisePow}. Au repos,
+il consomme et jette tout. Après \f{query\_estimation(1)}, il calcule
+\f{np.var(y)} sur \f{n\_est} lots de \f{n\_samples}, publie la moyenne comme
+message, et renvoie toujours 0. Non utilisé dans les flowgraphs actuels.
+
+% ---------------------------------------------------------------------
+\subsection{\texttt{packet\_sender} : émettre sur commande}
+
+\f{sync\_block}, source \f{complex64}, avec un port de message d'entrée \f{trig}.
+Charge utile fixe (0, 1, \dots, 99) et son CRC, modulés une seule fois. Un
+message sur \f{trig} (ou un appel à \f{trigger()}) émet un paquet ; un
+déclenchement pendant un envoi est ignoré. \f{burst\_mode} : False = zéros en
+continu, True = rien au repos. Non utilisé dans les flowgraphs actuels.
+
+% ---------------------------------------------------------------------
+\subsection{\texttt{tutorial} et \texttt{rf215\_cfg\_vector\_sender}}
+
+\f{tutorial} calcule \f{amplitude * x + offset * (1 + 1j)}, avec des callbacks
+\f{set\_offset()} et \f{set\_amplitude()} pour le piloter avec un slider.
+\f{rf215\_cfg\_vector\_sender} n'existe pas : son import est dans un commentaire,
+à cause des caractères parasites de la dernière ligne de \f{\_\_init\_\_.py}.
+
+% =====================================================================
+\section{Le flux de travail au quotidien}
+% =====================================================================
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.55cm and 0.45cm]
+  \tikzset{b/.style={blk=#1, minimum width=2.45cm, minimum height=1.15cm, font=\footnotesize}}
+  \node[b=cpurple] (s1) {\textbf{1. Modifier}\\ \f{python/*.py}};
+  \node[b=cgray, right=of s1] (s2) {\textbf{2. Tester}\\ \f{test\_chain.py}};
+  \node[b=cgray, right=of s2] (s3) {\textbf{3. Installer}\\ depuis \f{build-conda/}};
+  \node[b=cblue, right=of s3] (s4) {\textbf{4. Run}\\ dans GRC (conda)};
+  \node[b=cteal, right=of s4] (s5) {\textbf{5. Renommer}\\ les exports};
+  \draw[arr] (s1) -- (s2); \draw[arr] (s2) -- (s3); \draw[arr] (s3) -- (s4); \draw[arr] (s4) -- (s5);
+  \draw[arr, dashed] (s5.south) -- ++(0,-0.6) -| node[lbl, pos=0.25, below]{itération suivante} (s1.south);
+\end{tikzpicture}
+\caption{Une itération de travail.}
+\end{figure}
+
+\begin{lstlisting}[style=sh]
+conda activate lelec210x
+cd ~/LELEC210X_Groupe_B/telecom
+python tests/test_chain.py                      # 2. quick check, no GNU Radio needed
+cd build-conda && cmake --build . --target install   # 3. copy into conda
+gnuradio-companion ../apps/Project_LELEC210X.grc     # 4. then Run
+\end{lstlisting}
+
+% =====================================================================
+\section{Git et le fichier \texttt{.gitignore}}
+% =====================================================================
+
+\subsection{Les trois états d'un fichier}
+
+Pour git, chaque fichier de ton dossier est dans l'un de ces trois états :
+
+\begin{center}
+\begin{tabularx}{\linewidth}{l X l}
+\toprule
+\textbf{État} & \textbf{Sens} & \textbf{Dans \f{git status}} \\
+\midrule
+\textbf{Suivi} (\emph{tracked}) & déjà dans l'historique (ajouté par un \f{git add} puis commité) & \f{M} s'il est modifié \\
+\textbf{Non suivi} (\emph{untracked}) & nouveau, pas encore ajouté & \f{??} \\
+\textbf{Ignoré} (\emph{ignored}) & non suivi, et correspondant à une règle d'un \f{.gitignore} & rien du tout \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+Le \f{.gitignore} sert à classer automatiquement dans le troisième état tout ce
+qui ne doit jamais être versionné : fichiers générés (\f{\_\_pycache\_\_/},
+\f{CMakeCache.txt}, PDF compilés), résultats (\f{export/}), environnements
+(\f{.venv}), réglages personnels d'éditeur.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[node distance=0.6cm and 1.0cm]
+  \tikzset{q/.style={blk=cgray, minimum width=4.4cm, minimum height=0.9cm, font=\footnotesize}}
+  \node[q] (t) {Le fichier est-il déjà suivi ?};
+  \node[blk=cteal, minimum width=4.2cm, minimum height=0.9cm, font=\footnotesize, right=1.4cm of t] (y)
+    {\textbf{Suivi}\\ le \f{.gitignore} ne s'applique pas};
+  \node[q, below=of t] (m) {Correspond-il à une règle ?};
+  \node[blk=cred, minimum width=4.2cm, minimum height=0.9cm, font=\footnotesize, right=1.4cm of m] (i)
+    {\textbf{Ignoré}\\ invisible pour \f{git status}};
+  \node[blk=camber, minimum width=4.4cm, minimum height=0.9cm, font=\footnotesize, below=of m] (u)
+    {\textbf{Non suivi} (\f{??})};
+  \draw[arr] (t) -- node[lbl, above]{oui} (y);
+  \draw[arr] (t) -- node[lbl, left]{non} (m);
+  \draw[arr] (m) -- node[lbl, above]{oui} (i);
+  \draw[arr] (m) -- node[lbl, left]{non} (u);
+\end{tikzpicture}
+\caption{Comment git classe un fichier.}
+\end{figure}
+
+\begin{piege}[Le \texttt{.gitignore} ne concerne que les fichiers non suivis]
+Ajouter une règle pour un fichier déjà commité ne fait rien : git continue de le
+suivre. Pour l'en retirer sans le supprimer du disque :
+\f{git rm -{}-cached chemin/du/fichier}, puis commit.
+\end{piege}
+
+\subsection{La syntaxe des règles}
+
+Une règle par ligne. Les chemins sont relatifs au dossier qui contient le
+\f{.gitignore}.
+
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{l X}
+\toprule
+\textbf{Règle} & \textbf{Effet} \\
+\midrule
+\f{\_\_pycache\_\_/} & tout dossier de ce nom, \textbf{à n'importe quelle profondeur} (pas de \f{/} au début ni au milieu) ; le \f{/} final dit << dossier seulement >> \\
+\f{*.log} & tout fichier finissant par \f{.log}, partout \\
+\f{telecom/build/*} & le contenu de ce dossier précis (une règle contenant un \f{/} est ancrée au dossier du \f{.gitignore}) \\
+\f{/notes.txt} & seulement \f{notes.txt} à la racine (le \f{/} initial ancre) \\
+\f{*} & n'importe quels caractères, \textbf{sauf} \f{/} \\
+\f{**} & n'importe quelle profondeur de dossiers : \f{telecom/**/*.csv} \\
+\f{?} & un seul caractère \\
+\f{!motif} & \textbf{exception} : ré-inclut ce qu'une règle précédente excluait \\
+\f{\# texte} & commentaire, \textbf{uniquement en début de ligne} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{itemize}
+  \item \textbf{La dernière règle qui correspond gagne.} C'est ce qui permet
+  d'écrire une règle générale, puis des exceptions \f{!} en dessous.
+  \item \textbf{Exception impossible dans un dossier exclu} : si un dossier entier
+  est ignoré (\f{build/}), git n'y entre même pas, et un \f{!build/garder.txt}
+  n'a aucun effet. Il faut exclure le \emph{contenu} (\f{build/*}) pour pouvoir
+  faire des exceptions.
+  \item Les \f{/} sont toujours des barres obliques, même sous Windows : \f{\textbackslash}
+  sert d'échappement.
+\end{itemize}
+
+\subsection{Où git cherche les règles}
+
+\begin{enumerate}
+  \item le \f{.gitignore} de la racine du dépôt (versionné, partagé avec l'équipe) ;
+  \item un \f{.gitignore} dans n'importe quel sous-dossier, qui s'applique à ce
+  dossier. Astuce courante : un \f{.gitignore} contenant seulement \f{*}
+  s'ignore lui-même et tout son dossier. C'est ce que font \f{uv} dans
+  \f{.venv/} et le build dans \f{telecom/build-conda/} ;
+  \item \f{.git/info/exclude} : comme un \f{.gitignore}, mais personnel (jamais versionné) ;
+  \item un fichier global (\f{git config core.excludesfile}), pour tous tes dépôts.
+\end{enumerate}
+
+\subsection{Le \texttt{.gitignore} du projet}
+
+Les règles qui concernent la partie télécom et les documents LaTeX :
+
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{5.4cm} X}
+\toprule
+\textbf{Règle} & \textbf{Pourquoi} \\
+\midrule
+\f{\_\_pycache\_\_/}, \f{*.log}, \f{*.egg-info/} & fichiers générés par Python \\
+\f{tex/*/*.aux}, \f{*.log}, \f{*.toc}, \f{*.out}\dots & fichiers intermédiaires de LaTeX \\
+\f{tex/*/*.pdf} puis \f{!tex/*/figures/*.pdf} & les PDF compilés sont ignorés, sauf les figures \\
+\f{telecom/apps/export/*} & résultats des simulations \\
+\f{telecom/apps/*.py} & scripts \textbf{générés} par GRC depuis les \f{.grc} (la source est le \f{.grc}) \\
+\f{!telecom/apps/plot\_cfo\_histogram.py}, \f{!\dots plot\_summaries.py} & exceptions : ces deux scripts-là sont écrits à la main \\
+\f{telecom/build/*} & dossier de build \\
+\f{telecom/**/*.csv}, \f{telecom/**/*.png} & résultats et figures, à toute profondeur \\
+\f{.obsidian} & réglages personnels d'un éditeur de notes \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\begin{piege}[Trois règles qui ne font pas ce qu'elles semblent faire]
+\begin{itemize}[leftmargin=*,nosep]
+  \item \f{telecom\textbackslash python\textbackslash TA*.py} : écrite avec des
+  barres obliques inversées (à la Windows), elle ne correspond à aucun fichier.
+  Il faudrait \f{telecom/python/TA*.py}.
+  \item \f{fpga/*.txt \# Explicitly add any text files used} : un \f{\#} en milieu
+  de ligne \textbf{n'est pas un commentaire}. La règle cherche littéralement un
+  nom contenant << \f{ \# Explicitly add\dots} >>, et les \f{.txt} de \f{fpga/}
+  ne sont pas ignorés.
+  \item \f{tex/*/*.pdf} ignore aussi \textbf{ce guide}. Pour le versionner :
+  \f{git add -f tex/guide\_outils\_telecom/guide\_outils\_telecom.pdf} (\f{-f}
+  force l'ajout d'un fichier ignoré, qui est ensuite suivi normalement), ou une
+  exception \f{!tex/guide\_outils\_telecom/*.pdf}.
+\end{itemize}
+\end{piege}
+
+\subsection{Vérifier pourquoi un fichier est ignoré}
+
+\begin{lstlisting}[style=sh]
+git check-ignore -v telecom/apps/export/gnu_output.csv
+# .gitignore:64:telecom/**/*.csv    telecom/apps/export/gnu_output.csv
+#  ^ file : line : matching rule     ^ path tested
+git status --ignored     # also list the ignored files
+\end{lstlisting}
+
+\f{git check-ignore -v} donne le fichier, la ligne et la règle responsables :
+c'est l'outil à utiliser dès qu'un fichier << disparaît >> de \f{git status}, ou
+qu'une règle semble ne pas marcher.
+
+% =====================================================================
+\section{Dépannage}
+% =====================================================================
+
+\begin{center}
+\renewcommand{\arraystretch}{1.25}
+\begin{tabularx}{\linewidth}{>{\raggedright\arraybackslash}p{4.6cm} >{\raggedright\arraybackslash}X}
+\toprule
+\textbf{Symptôme} & \textbf{Cause probable et solution} \\
+\midrule
+Mes modifications Python n'ont aucun effet &
+Pas réinstallé, ou installé depuis le mauvais dossier de build, ou GRC lancé hors
+de conda. Vérifier \f{which gnuradio-companion} et le \f{CMAKE\_INSTALL\_PREFIX}
+du dossier de build. \\
+Le CFO estimé vaut toujours 0 &
+\f{cfo\_estimation()} renvoie encore \f{return 0}, ou la copie installée est
+ancienne (même cause que ci-dessus). \\
+Le RMSE du CFO est vide sur le graphe &
+Normal avec \f{Ideal\_CFO = 1} : l'erreur vaut 0, invisible en échelle log. \\
+Un nouveau bloc n'apparaît pas dans GRC &
+\f{.yml} absent de \f{grc/CMakeLists.txt}, \f{cmake ..} pas relancé, ou blocs pas
+rechargés dans GRC. \\
+Le flowgraph plante au lancement après une connexion acceptée &
+Types des ports du \f{.yml} différents du \f{in\_sig}/\f{out\_sig} du \f{.py}. \\
+Une valeur modifiée dans le \f{.grc} est revenue &
+GRC avait le flowgraph ouvert et l'a réenregistré. Modifier dans GRC. \\
+La << pfa >> vaut $\approx 0.2$ &
+Mesure faite à SNR normal : les vrais paquets sont comptés. Mesurer à $-50$\,dB. \\
+CPU à 100\,\%, affichage illisible (sans SDR) &
+Il manque un Throttle après la source. \\
+Pertes, overflow avec la SDR &
+Un Throttle a été laissé alors que la radio impose déjà le rythme. \\
+Rien n'est reçu de la SDR &
+Carte non démarrée ou câble ; tester \f{ping 192.168.1.2}. \\
+Les résultats précédents ont disparu &
+Chaque simulation écrase \f{gnu\_output*} : renommer avant de relancer. \\
+\f{AttributeError: module 'LELEC210X' has no attribute ...} &
+Le bloc n'est pas importé dans \f{\_\_init\_\_.py}, ou le nom du \f{make:} du \f{.yml} ne correspond pas à la classe. \\
+Le flowgraph se fige, CPU à 100\,\% sur un bloc &
+Un \f{general\_work} qui ne consomme ni ne produit rien, alors que \f{forecast} dit que les données suffisent. \\
+Un fichier n'apparaît pas dans \f{git status} &
+Il est ignoré : \f{git check-ignore -v chemin} donne la règle responsable. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+% =====================================================================
+\section{Glossaire}
+% =====================================================================
+
+\begin{center}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{l X}
+\toprule
+\textbf{Terme} & \textbf{Définition} \\
+\midrule
+Flowgraph & Graphe de blocs GNU Radio reliés par des flux d'échantillons. \\
+Scheduler & Partie de GNU Radio qui fait tourner les blocs dès que des données sont disponibles. \\
+Buffer & File d'attente mémoire entre deux blocs. \\
+OOT & \emph{Out-of-tree module} : paquet de blocs installé à côté de GNU Radio (ici \f{gr-LELEC210X}). \\
+GRC & GNU Radio Companion, l'éditeur graphique de flowgraphs (\f{.grc}). \\
+\f{site-packages} & Dossier où un interpréteur Python cherche les paquets importés. \\
+Préfixe d'installation & Racine sous laquelle CMake copie les fichiers (\f{CMAKE\_INSTALL\_PREFIX}). \\
+\f{CMakeCache.txt} & Mémoire d'un dossier de build : préfixe, Python et GNU Radio choisis au premier \f{cmake ..}. \\
+I/Q & Composantes en phase et en quadrature d'un signal en bande de base complexe. \\
+Bande de base & Signal ramené autour de 0\,Hz après multiplication par la porteuse. \\
+CPFSK & FSK à phase continue : chaque bit fait tourner la phase de $\pm h\pi$ sans saut. \\
+$h$ & Indice de modulation, $h = 2\Delta f\, T$ ; ici $h = 0.5$ (MSK). \\
+CFO & \emph{Carrier Frequency Offset} : écart entre les porteuses de l'émetteur et du récepteur. \\
+STO & \emph{Symbol Timing Offset} : décalage temporel des symboles. \\
+$\varepsilon/N_0$ & Énergie par symbole sur densité de bruit : SNR au moment de la décision. \\
+$P_{FA}$, $P_{MD}$ & Probabilités de fausse alarme et de détection manquée du détecteur de préambule. \\
+BER, PER & Taux d'erreur binaire et taux d'erreur paquet. \\
+RMSE & Racine de l'erreur quadratique moyenne d'un estimateur. \\
+Tag & Étiquette (clé, valeur) attachée à un échantillon précis d'un flux. \\
+PMT & \emph{Polymorphic Type} : format des clés et valeurs des tags et des messages. \\
+\f{.gitignore} & Liste de règles désignant les fichiers non suivis que git doit ignorer. \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\end{document}
